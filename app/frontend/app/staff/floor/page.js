@@ -10,6 +10,14 @@ import { FLOOR, STATUS_LABEL, applyUpdate, mergeSnapshot, minutesSince, requestD
 import { formatMoney } from '../../../lib/money.js';
 import { chime, createAudio, errorText, useLiveSocket, useStaff, useStaffApi } from '../../../lib/staff.js';
 
+const PAYMENT_METHODS = [
+  ['upi', 'UPI'],
+  ['cash', 'Cash'],
+  ['card', 'Card'],
+  ['other', 'Other'],
+];
+const PAYMENT_LABEL = Object.fromEntries(PAYMENT_METHODS);
+
 const describe = (i) => [i.variantName, ...(i.modifiers ?? []).map((m) => m.option)].filter(Boolean).join(' · ');
 
 export default function FloorPage() {
@@ -23,7 +31,10 @@ export default function FloorPage() {
   const [selectedNumber, setSelectedNumber] = useState(null);
   const [details, setDetails] = useState(null);
   const [ordering, setOrdering] = useState(false);
-  const [confirmClose, setConfirmClose] = useState(null);
+  const [choosingPayment, setChoosingPayment] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(null); // { unfinished, paymentMethod }
+  const [closing, setClosing] = useState(false);
+  const [shares, setShares] = useState(null); // bill-copy buttons after a close; held only in this browser
   const [notice, setNotice] = useState(null);
   const [alertsOn, setAlertsOn] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -102,9 +113,10 @@ export default function FloorPage() {
     },
   });
 
-  // Load the table's orders whenever a different table is opened in the sheet
+  // A different table opened in the sheet: load its orders and reset the closing steps
   useEffect(() => {
     setConfirmClose(null);
+    setChoosingPayment(false);
     if (selectedNumber === null) setDetails(null);
     else loadDetails(selectedNumber);
   }, [selectedNumber, loadDetails]);
@@ -132,15 +144,39 @@ export default function FloorPage() {
     }
   }
 
-  async function closeTable(force = false) {
-    if (!selected?.session) return;
+  // Step 1: "Close table". A table that owes money first asks how it was paid.
+  function startClosing() {
+    if ((details?.billMinor ?? 0) > 0) setChoosingPayment(true);
+    else closeTable({});
+  }
+
+  // Step 2: close. The API may still say food is unfinished (confirm) or that a payment method is needed.
+  async function closeTable({ force = false, paymentMethod } = {}) {
+    if (!selected?.session || closing) return;
+    const tableNumber = selected.number;
+    setClosing(true);
     try {
-      await call(`/ops/sessions/${selected.session.id}/close`, { method: 'POST', body: { force } });
+      const res = await call(`/ops/sessions/${selected.session.id}/close`, { method: 'POST', body: { force, paymentMethod } });
       setSelectedNumber(null);
+      setNotice(
+        res.billMinor > 0
+          ? `Table ${tableNumber} closed: ${money(res.billMinor)}, paid by ${PAYMENT_LABEL[res.paymentMethod]}.`
+          : `Table ${tableNumber} closed.`
+      );
+      if (res.billShares?.length) setShares({ tableNumber, links: res.billShares.map((s) => ({ ...s, opened: false })) });
       sync();
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'HAS_UNFINISHED_ORDERS') setConfirmClose(err.details.unfinished);
-      else setNotice(errorText(err));
+      if (err instanceof ApiError && err.code === 'HAS_UNFINISHED_ORDERS') {
+        setChoosingPayment(false);
+        setConfirmClose({ unfinished: err.details.unfinished, paymentMethod });
+      } else if (err instanceof ApiError && err.code === 'PAYMENT_METHOD_REQUIRED') {
+        setConfirmClose(null);
+        setChoosingPayment(true);
+      } else {
+        setNotice(errorText(err));
+      }
+    } finally {
+      setClosing(false);
     }
   }
 
@@ -239,7 +275,7 @@ export default function FloorPage() {
             selected.session ? (
               <div className="sheet-actions">
                 <button className="btn primary" onClick={() => setOrdering(true)}>Take order</button>
-                <button className="btn danger" onClick={() => closeTable(false)}>Close table</button>
+                <button className="btn danger" disabled={closing} onClick={startClosing}>Close table</button>
               </div>
             ) : (
               <button className="btn primary block" onClick={() => openTable(selected)}>
@@ -290,20 +326,70 @@ export default function FloorPage() {
                   <span>{money(details.billMinor)}</span>
                 </div>
               )}
+
+              {choosingPayment && (
+                <div className="confirm">
+                  <span>How did table {selected.number} pay {details ? money(details.billMinor) : ''}?</span>
+                  <div className="chips">
+                    {PAYMENT_METHODS.map(([value, label]) => (
+                      <button key={value} className="btn" disabled={closing} onClick={() => closeTable({ paymentMethod: value })}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <button className="btn small" onClick={() => setChoosingPayment(false)}>Not yet, keep the table open</button>
+                </div>
+              )}
+
               {confirmClose && (
                 <div className="confirm">
                   <span>
-                    {confirmClose === 1 ? '1 order is' : `${confirmClose} orders are`} still being prepared. Closing the table cancels{' '}
-                    {confirmClose === 1 ? 'it' : 'them'}.
+                    {confirmClose.unfinished === 1 ? '1 order is' : `${confirmClose.unfinished} orders are`} still being prepared.
+                    Closing the table cancels {confirmClose.unfinished === 1 ? 'it' : 'them'}, and the bill covers only what was served.
                   </span>
                   <div className="sheet-actions">
                     <button className="btn" onClick={() => setConfirmClose(null)}>Keep table open</button>
-                    <button className="btn danger" onClick={() => closeTable(true)}>Cancel and close</button>
+                    <button
+                      className="btn danger"
+                      disabled={closing}
+                      onClick={() => closeTable({ force: true, paymentMethod: confirmClose.paymentMethod })}
+                    >
+                      Cancel and close
+                    </button>
                   </div>
                 </div>
               )}
             </>
           )}
+        </Sheet>
+      )}
+
+      {shares && (
+        <Sheet
+          title={`Send bill copies · Table ${shares.tableNumber}`}
+          onClose={() => setShares(null)}
+          footer={<button className="btn block" onClick={() => setShares(null)}>Done</button>}
+        >
+          <p className="muted">
+            These guests asked for a copy on WhatsApp. Each button opens WhatsApp with the bill filled in: check it, then tap Send.
+            Their numbers are already deleted from SmartDine, so send them before closing this.
+          </p>
+          <div className="choices">
+            {shares.links.map((s, i) => (
+              <a
+                key={i}
+                className="choice"
+                href={s.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-pressed={s.opened}
+                onClick={() => setShares((cur) => ({ ...cur, links: cur.links.map((x, n) => (n === i ? { ...x, opened: true } : x)) }))}
+              >
+                <span>Send to {s.to}</span>
+                <span>{s.opened ? 'Opened ✓' : 'Open WhatsApp'}</span>
+              </a>
+            ))}
+          </div>
         </Sheet>
       )}
 

@@ -10,7 +10,6 @@ import { healthRouter } from './routes/health.js';
 import { adminRouter } from './routes/admin.js';
 import { config } from './config.js';
 
-
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');

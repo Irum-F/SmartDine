@@ -140,5 +140,6 @@ export function publicOrder(o) {
     placedBy: o.placedBy,
     updatedAt: o.updatedAt,
     createdAt: o.createdAt,
+    notify: Boolean(o.notifyConsent),
   };
 }

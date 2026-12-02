@@ -65,8 +65,7 @@ test('food that was ready is marked served when the table closes', async () => {
   await kitchen.patch(`/api/ops/orders/${order.body.id}/status`).send({ status: 'cooking' });
   await kitchen.patch(`/api/ops/orders/${order.body.id}/status`).send({ status: 'ready' });
 
-  const closed = await waiter.post(`/api/ops/sessions/${sessionId}/close`);
-  assert.equal(closed.status, 200);
+  const closed = await waiter.post(`/api/ops/sessions/${sessionId}/close`).send({ paymentMethod: 'upi' });  assert.equal(closed.status, 200);
   const after = await waiter.get(`/api/ops/sessions/${sessionId}/orders`);
   assert.equal(after.body.orders[0].status, 'served');
   assert.equal(after.body.billMinor, 9900);
