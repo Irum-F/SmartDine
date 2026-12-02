@@ -6,6 +6,10 @@
     "react-dom": "^19.3.1",
     "socket.io-client": "^4.8.4"
   },
+  "overrides": {
+    "ws": "^8.23.0",
+    "engine.io": "^6.6.12"
+  },
   "name": "smartdine-frontend",
   "type": "module",
   "private": true,
