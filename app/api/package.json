@@ -39,6 +39,10 @@
     "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },
+    "overrides": {
+    "ws": "^8.23.0",
+    "engine.io": "^6.6.12"
+  },
   "devDependencies": {
     "mongodb-memory-server": "^11.3.0",
     "socket.io-client": "^4.8.4",
