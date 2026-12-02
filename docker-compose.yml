@@ -19,5 +19,13 @@ services:
     ports: ["4000:4000"]
     depends_on: [mongo]
 
+  notifier:
+    build: ./app/notifier
+    depends_on: [mongo]
+    environment:
+      NODE_ENV: development
+      MONGODB_URI: mongodb://mongo:27017/smartdine
+      APP_URL: http://localhost:3000
+
 volumes:
   mongo-data:

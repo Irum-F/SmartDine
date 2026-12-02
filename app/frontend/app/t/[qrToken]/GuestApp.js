@@ -1,13 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
+import ItemSheet from '../../../components/ItemSheet.js';
 import Sheet from '../../../components/Sheet.js';
 import { api, ApiError } from '../../../lib/api.js';
 import { addLine, priceCart, setQty } from '../../../lib/cart.js';
 import { formatMoney } from '../../../lib/money.js';
+import { normalizePhone } from '../../../lib/phone.js';
 import { load, save } from '../../../lib/storage.js';
-import ItemSheet from '../../../components/ItemSheet.js';
 
 const STATUS_LABEL = {
   placed: 'Sent to the kitchen',
@@ -16,12 +17,13 @@ const STATUS_LABEL = {
   served: 'Served',
   cancelled: 'Cancelled',
 };
+const PAYMENT_LABEL = { upi: 'UPI', cash: 'cash', card: 'card', other: 'another method' };
 
 const isNewer = (current, incoming) => !current || new Date(incoming.updatedAt) >= new Date(current.updatedAt);
 const describeLine = (l) =>
   [l.variantName, ...(l.modifiers ?? []).map((m) => m.option), l.notes && `"${l.notes}"`].filter(Boolean).join(' · ');
 
-// Matches the dietary tags "veg" and "non-veg". Change these two strings if your seed uses other words.
+// Matches the dietary tags "veg" and "non-veg"
 function DietMark({ dietary }) {
   if (dietary?.includes('veg')) return <span className="diet veg" role="img" aria-label="Vegetarian" />;
   if (dietary?.includes('non-veg')) return <span className="diet nonveg" role="img" aria-label="Non-vegetarian" />;
@@ -41,24 +43,30 @@ export default function GuestApp({ qrToken }) {
   const [cart, setCart] = useState([]);
   const [mine, setMine] = useState([]); // ids of orders placed from this phone
   const [pending, setPending] = useState(null); // idempotency key of an order whose result we don't know
+  const [notify, setNotify] = useState({ on: false, phone: '' }); // remembered on this phone only
   const [restored, setRestored] = useState(false);
   const [sheetItem, setSheetItem] = useState(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [placing, setPlacing] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [closedInfo, setClosedInfo] = useState(null); // shown after the table closes
   const [priceChange, setPriceChange] = useState(null);
   const [cooldown, setCooldown] = useState({});
+  const ordersRef = useRef(orders);
+  ordersRef.current = orders;
 
-  // Restore the cart, my orders and any unfinished order after a refresh
+  // Restore the cart, my orders, any unfinished order and the bill-copy choice after a refresh
   useEffect(() => {
     setCart(load(keys.cart, []));
     setMine(load(keys.mine, []));
     setPending(load(keys.pending, null));
+    setNotify(load('sd_notify', { on: false, phone: '' }));
     setRestored(true);
   }, [keys]);
   useEffect(() => { if (restored) save(keys.cart, cart); }, [restored, keys, cart]);
   useEffect(() => { if (restored) save(keys.mine, mine); }, [restored, keys, mine]);
   useEffect(() => { if (restored) save(keys.pending, pending); }, [restored, keys, pending]);
+  useEffect(() => { if (restored) save('sd_notify', notify); }, [restored, notify]);
 
   const upsertOrder = useCallback(
     (o) =>
@@ -71,7 +79,7 @@ export default function GuestApp({ qrToken }) {
     []
   );
 
-  // Snapshot of the menu and this table's orders: on load, on every reconnect, and every 30s
+  // Snapshot of the menu and this table's orders: on load, on every reconnect, and every 30 s
   const refresh = useCallback(async () => {
     try {
       const [menu, list] = await Promise.all([api(`/t/${qrToken}`), api(`/t/${qrToken}/orders`)]);
@@ -97,30 +105,33 @@ export default function GuestApp({ qrToken }) {
     const url = process.env.NEXT_PUBLIC_SOCKET_URL; // only set locally
     const socket = io(url, { auth: { qrToken }, ...(url ? { transports: ['websocket'] } : {}) });
     let retry;
-    // After a deploy the server ends connections on purpose, and Socket.IO only reconnects
-    // by itself after network drops. Reconnect at a random moment so phones don't all arrive at once.
+
+    socket.on('connect', refresh); // catch up on anything missed while disconnected
+    // After a deploy the server ends connections on purpose; Socket.IO only reconnects by itself after network drops
     socket.on('disconnect', (reason) => {
       if (reason === 'io server disconnect') retry = setTimeout(() => socket.connect(), 1000 + Math.random() * 2000);
     });
-    // A manager changed the menu or settings: reload at a random moment in the next 2 seconds
-    socket.on('config:changed', () => setTimeout(refresh, Math.random() * 2000));
-    socket.on('connect', refresh); // catch up on anything missed while disconnected
     socket.on('order:update', upsertOrder);
     socket.on('menu:availability', ({ id, available }) =>
       setData((d) => d && { ...d, menu: d.menu.map((i) => (i.id === id ? { ...i, available } : i)) })
     );
-    socket.on('restaurant:busy', ({ busyMode }) =>
-      setData((d) => d && { ...d, restaurant: { ...d.restaurant, busyMode } })
-    );
+    socket.on('restaurant:busy', ({ busyMode }) => setData((d) => d && { ...d, restaurant: { ...d.restaurant, busyMode } }));
+    socket.on('config:changed', () => setTimeout(refresh, Math.random() * 2000));
     socket.on('session:update', (s) => {
-      if (s.status === 'open') return refresh();
+      if (s.status === 'open') {
+        setClosedInfo(null);
+        return refresh();
+      }
+      const billMinor = s.billMinor ?? 0;
+      const askedForCopy = [...ordersRef.current.values()].some((o) => o.notify);
+      setClosedInfo({ billMinor, paymentMethod: s.paymentMethod, copy: askedForCopy && billMinor > 0 && s.reason === 'staff' });
       setData((d) => d && { ...d, sessionOpen: false });
       setOrders(new Map());
       setMine([]);
       setCart([]);
       setPending(null);
       setCartOpen(false);
-      setNotice({ tone: 'ok', text: 'Thank you for dining with us! This table is now closed.' });
+      setNotice(null);
     });
 
     const poll = setInterval(refresh, 30_000); // safety net if a live event is ever missed
@@ -148,6 +159,7 @@ export default function GuestApp({ qrToken }) {
     () => [...orders.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)),
     [orders]
   );
+  const phoneE164 = notify.on ? normalizePhone(notify.phone) : null;
 
   if (fatal) {
     return (
@@ -169,6 +181,8 @@ export default function GuestApp({ qrToken }) {
   const r = data.restaurant;
   const money = (minor) => formatMoney(minor, r.currency, r.locale);
   const itemCount = cart.reduce((n, l) => n + l.qty, 0);
+  const tableTotal = orderList.filter((o) => o.status !== 'cancelled').reduce((sum, o) => sum + o.totalMinor, 0);
+  const copyRequested = orderList.some((o) => o.notify);
   const blocker = !r.isOpen
     ? 'The restaurant is closed right now. You can still browse the menu.'
     : r.busyMode
@@ -197,6 +211,7 @@ export default function GuestApp({ qrToken }) {
             notes: notes || undefined,
           })),
           expectedTotalMinor,
+          ...(phoneE164 ? { guestPhone: phoneE164, notifyConsent: true } : {}),
         },
       });
       setPending(null);
@@ -232,7 +247,7 @@ export default function GuestApp({ qrToken }) {
       await api(`/t/${qrToken}/requests`, { method: 'POST', body: { type } });
       setCooldown((c) => ({ ...c, [type]: true }));
       setTimeout(() => setCooldown((c) => ({ ...c, [type]: false })), 60_000);
-      setNotice({ tone: 'ok', text: type === 'bill' ? 'Your bill is on its way.' : 'A member of staff is coming.' });
+      setNotice({ tone: 'ok', text: type === 'bill' ? 'Your waiter is bringing the bill.' : 'A member of staff is coming.' });
     } catch (err) {
       setNotice({ tone: 'error', text: err instanceof ApiError ? err.message : "Couldn't reach the restaurant. Please try again." });
     }
@@ -247,7 +262,7 @@ export default function GuestApp({ qrToken }) {
     }
   }
 
-  const canOrder = !blocker && cart.length > 0 && priced.allOk && !placing;
+  const canOrder = !blocker && cart.length > 0 && priced.allOk && !placing && (!notify.on || Boolean(phoneE164));
 
   return (
     <main className="guest">
@@ -256,7 +271,15 @@ export default function GuestApp({ qrToken }) {
         <h1>{r.name}</h1>
       </header>
 
-      {blocker && <p className="banner warn">{blocker}</p>}
+      {closedInfo && (
+        <p className="banner ok" role="status">
+          Thank you for dining with us!
+          {closedInfo.billMinor > 0 &&
+            ` Your bill was ${money(closedInfo.billMinor)}${closedInfo.paymentMethod ? `, paid by ${PAYMENT_LABEL[closedInfo.paymentMethod]}` : ''}.`}
+          {closedInfo.copy && ' The restaurant will send a copy to your WhatsApp.'}
+        </p>
+      )}
+      {blocker && !closedInfo && <p className="banner warn">{blocker}</p>}
       {notice && (
         <p className={`banner ${notice.tone}`} role="status" onClick={() => setNotice(null)}>
           {notice.text}
@@ -298,6 +321,11 @@ export default function GuestApp({ qrToken }) {
               </li>
             ))}
           </ul>
+          <div className="total">
+            <span>Total so far</span>
+            <span>{money(tableTotal)}</span>
+          </div>
+          {copyRequested && <p className="hint">The restaurant will WhatsApp you a copy of the bill when your table is closed.</p>}
         </section>
       )}
 
@@ -324,7 +352,7 @@ export default function GuestApp({ qrToken }) {
                       {item.available ? `${item.variants.length ? 'from ' : ''}${money(from)}` : <span className="tag">Sold out</span>}
                     </span>
                   </button>
-               </li>
+                </li>
               );
             })}
           </ul>
@@ -372,6 +400,31 @@ export default function GuestApp({ qrToken }) {
           <div className="total">
             <span>Total</span>
             <span>{money(priced.totalMinor)}</span>
+          </div>
+
+          <div className="box">
+            <label className="check">
+              <input type="checkbox" checked={notify.on} onChange={(e) => setNotify((n) => ({ ...n, on: e.target.checked }))} />
+              Get a copy of my bill on WhatsApp
+            </label>
+            {notify.on && (
+              <>
+                <input
+                  className="input"
+                  style={{ width: '100%', marginTop: 8 }}
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  placeholder="Mobile number, e.g. 98765 43210"
+                  value={notify.phone}
+                  onChange={(e) => setNotify((n) => ({ ...n, phone: e.target.value }))}
+                />
+                {notify.phone && !phoneE164 && <p className="tag">Please enter a valid mobile number.</p>}
+                <p className="hint">
+                  The restaurant sends it from their WhatsApp when your table is closed. Your number is deleted from our system at that moment.
+                </p>
+              </>
+            )}
           </div>
         </Sheet>
       )}

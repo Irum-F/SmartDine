@@ -12,6 +12,12 @@ const schema = z.object({
   AWS_REGION: z.string().default('ap-south-1'),
   // Proxies in front of the API: 1 = load balancer only, 2 = CloudFront + load balancer
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
+  NOTIFY_QUEUE_URL: z.string().url().optional(), // unset = "Send a test report" is switched off
+  // true only in AWS: lets Settings ask SES to verify the owner's report email
+  EMAIL_VERIFICATION_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 const parsed = schema.safeParse(process.env);

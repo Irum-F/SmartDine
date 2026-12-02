@@ -12,6 +12,8 @@ const tableSessionSchema = new mongoose.Schema(
     closedAt: Date,
     closedReason: { type: String, enum: ['staff', 'idle'] },
     openedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff' },
+    billMinor: Number,
+    paymentMethod: { type: String, enum: ['upi', 'cash', 'card', 'other'] },
   },
   { timestamps: true }
 );

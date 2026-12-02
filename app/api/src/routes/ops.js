@@ -1,5 +1,5 @@
 import { Order } from '../models/order.js';
-import { closeSession } from '../services/sessions.js';
+import { PAYMENT_METHODS, closeSession } from '../services/sessions.js';
 import { emitOrder, emitRequest, emitAvailability, emitBusy, emitSessionOpened, disconnectTable } from '../realtime/events.js';
 import { Router } from 'express';
 import { randomInt } from 'node:crypto';
@@ -68,7 +68,10 @@ opsRouter.post('/tables/:tableId/open', requireStaff({ roles: FLOOR }), async (r
 });
 
 // Staff mode: a waiter orders for guests who can't or won't use their phone to order by themselves (old people, uncomfortable with tech, etc)
-const closeBody = z.object({ force: z.boolean().optional() });
+const closeBody = z.object({
+  force: z.boolean().optional(),
+  paymentMethod: z.enum(PAYMENT_METHODS).optional(),
+});
 
 opsRouter.post('/sessions/:sessionId/close', requireStaff({ roles: FLOOR }), async (req, res) => {
   const id = objectId.safeParse(req.params.sessionId);
@@ -76,21 +79,31 @@ opsRouter.post('/sessions/:sessionId/close', requireStaff({ roles: FLOOR }), asy
   const body = closeBody.safeParse(req.body ?? {}); // Express 5 leaves req.body undefined when nothing is sent
   if (!body.success) return badRequest(res, body.error.issues);
 
-  const { session, unfinished } = await closeSession(
-    { _id: id.data, restaurantId: req.staff.restaurantId },
-    'staff',
-    { force: body.data.force }
-  );
-  if (unfinished) {
+  const result = await closeSession({ _id: id.data, restaurantId: req.staff.restaurantId }, 'staff', {
+    force: body.data.force,
+    paymentMethod: body.data.paymentMethod,
+  });
+
+  if (result.unfinished) {
     return res.status(409).json({
-      error: `${unfinished} order(s) are still being prepared`,
+      error: `${result.unfinished} order(s) are still being prepared`,
       code: 'HAS_UNFINISHED_ORDERS',
-      details: { unfinished },
+      details: { unfinished: result.unfinished },
     });
   }
-  if (!session) return res.status(404).json({ error: 'Open session not found', code: 'NOT_FOUND' });
-  if (body.data.force) await audit(req, 'table.force-close', `Closed table ${session.tableNumber} and cancelled its unfinished orders`);
-  res.json({ id: session._id, status: session.status });
+  if (result.needsPayment) {
+    return res.status(409).json({
+      error: 'Choose how the bill was paid before closing the table',
+      code: 'PAYMENT_METHOD_REQUIRED',
+      details: { billMinor: result.billMinor },
+    });
+  }
+  if (!result.session) return res.status(404).json({ error: 'Open session not found', code: 'NOT_FOUND' });
+
+  const s = result.session;
+  if (body.data.force) await audit(req, 'table.force-close', `Closed table ${s.tableNumber} and cancelled its unfinished orders`);
+  // billShares goes only to the waiter who closed the table, and is never stored
+  res.json({ id: s._id, status: s.status, billMinor: s.billMinor, paymentMethod: s.paymentMethod, billShares: result.billShares });
 });
 
 // Mark an item sold out, or back in stock

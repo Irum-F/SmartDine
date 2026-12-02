@@ -14,6 +14,9 @@ import { audit } from '../services/audit.js';
 import { publicMenuItem, sortMenu } from '../services/menu.js';
 import { disconnectStaff, disconnectTable, emitConfigChanged } from '../realtime/events.js';
 import { MAX_UPLOAD_BYTES, MediaError, createUpload, deleteKeys, finishUpload, photosEnabled } from '../services/media.js';
+import { config } from '../config.js';
+import { requestVerification, verificationStatus } from '../services/email.js';
+import { queueEnabled, sendToQueue } from '../services/queue.js';
 
 export const adminRouter = Router();
 adminRouter.use(requireStaff({ roles: ['owner', 'manager'] })); // every route below is managers only
@@ -400,7 +403,24 @@ const settingsBody = z.object({
     .array(label(40))
     .max(30)
     .refine((list) => new Set(list.map((c) => c.toLowerCase())).size === list.length, 'A category is listed twice'),
+  report: z
+    .object({
+      enabled: z.boolean(),
+      email: z.union([z.literal(''), z.string().trim().toLowerCase().email('Enter a valid email address').max(254)]),
+    })
+    .optional(), // left out = keep the current report settings
 });
+
+async function reportView(report) {
+  const email = report?.email ?? '';
+  let status;
+  try {
+    status = await verificationStatus(email);
+  } catch {
+    status = 'unknown'; // SES unreachable: never break the Settings page over it
+  }
+  return { enabled: report?.enabled !== false, email, status };
+}
 
 adminRouter.get('/settings', async (req, res) => {
   const rid = req.staff.restaurantId;
@@ -411,6 +431,8 @@ adminRouter.get('/settings', async (req, res) => {
     openingHours: r.openingHours ?? [],
     categories: r.categories ?? [],
     categoriesInUse: inUse.filter(Boolean).sort(),
+    report: await reportView(r.report),
+    reportsAvailable: queueEnabled(),
   });
 });
 
@@ -419,13 +441,43 @@ adminRouter.put('/settings', async (req, res) => {
   if (!body.success) return badRequest(res, body.error.issues);
   const rid = req.staff.restaurantId;
   const before = await Restaurant.findById(rid).lean();
-  const r = await Restaurant.findByIdAndUpdate(rid, body.data, { new: true, runValidators: true });
-  const changed = changedKeys(before, body.data);
+
+  const { report, ...rest } = body.data;
+  const update = { ...rest };
+  if (report) update.report = { enabled: report.enabled, email: report.email || undefined };
+
+  const r = await Restaurant.findByIdAndUpdate(rid, update, { new: true, runValidators: true });
+
+  if (report?.email && report.email !== before.report?.email) {
+    // A new address: SES emails it a verification link (fix 5)
+    await requestVerification(report.email).catch((err) => req.log.warn({ err: err.message }, 'Could not request email verification'));
+  }
+
+  const changed = changedKeys(before, { ...rest, ...(report ? { report: update.report } : {}) });
   if (changed.length) {
     await audit(req, 'settings.update', `Updated settings (${changed.join(', ')})`, { changed });
     emitConfigChanged(rid);
   }
-  res.json({ name: r.name, showVegSymbols: r.showVegSymbols, openingHours: r.openingHours, categories: r.categories });
+  res.json({
+    name: r.name,
+    showVegSymbols: r.showVegSymbols,
+    openingHours: r.openingHours,
+    categories: r.categories,
+    report: await reportView(r.report),
+  });
+});
+
+// "Send a test report now": the notifier emails today's numbers so far
+adminRouter.post('/reports/test', async (req, res) => {
+  if (!queueEnabled()) {
+    return res.status(503).json({ error: "Reports aren't set up on this server", code: 'REPORTS_DISABLED' });
+  }
+  const r = await Restaurant.findById(req.staff.restaurantId, 'report').lean();
+  if (!r.report?.email) return res.status(409).json({ error: 'Add a report email first, then save', code: 'NO_REPORT_EMAIL' });
+
+  await sendToQueue({ type: 'report.test', restaurantId: String(req.staff.restaurantId) });
+  await audit(req, 'report.test', 'Requested a test daily report');
+  res.status(202).json({ queued: true, to: r.report.email });
 });
 
 /* ------------------------------ Activity log ------------------------------ */

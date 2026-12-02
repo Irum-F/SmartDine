@@ -41,7 +41,15 @@ export function emitBusy(restaurant) {
   send([rooms.menu(rid), rooms.kitchen(rid), rooms.floor(rid)], 'restaurant:busy', { busyMode: restaurant.busyMode });
 }
 
-const sessionPayload = (s) => ({ id: s._id, tableId: s.tableId, tableNumber: s.tableNumber, status: s.status, reason: s.closedReason });
+const sessionPayload = (s) => ({
+  id: s._id,
+  tableId: s.tableId,
+  tableNumber: s.tableNumber,
+  status: s.status,
+  reason: s.closedReason,
+  billMinor: s.billMinor,
+  paymentMethod: s.paymentMethod,
+});
 
 export function emitSessionOpened(session) {
   if (!io) return;

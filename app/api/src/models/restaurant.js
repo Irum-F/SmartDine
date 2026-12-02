@@ -10,6 +10,11 @@ const restaurantSchema = new mongoose.Schema(
     showVegSymbols: { type: Boolean, default: true },      // green/red veg and non-veg markers
     busyMode: { type: Boolean, default: false }, 
     // Empty = always open. Overnight hours work too, e.g. { day: 5, open: '18:00', close: '02:00' }
+      // Daily report: on by default once an email is set
+    report: {
+      enabled: { type: Boolean, default: true },
+      email: { type: String, trim: true, lowercase: true },
+    },
     categories: { type: [String], default: [] },       
 
     openingHours: [
