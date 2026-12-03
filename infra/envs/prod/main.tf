@@ -307,8 +307,7 @@ module "notifier" {
   }
 
   secrets = {
-    MONGODB_URI = data.aws_secretsmanager_secret.mongodb.arn # ← the same data source your api module uses
-  }
+  MONGODB_URI = data.aws_secretsmanager_secret.mongodb_uri.arn }
 
   task_role_policy_json = data.aws_iam_policy_document.notifier.json
 }
