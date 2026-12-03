@@ -9,3 +9,11 @@ output "api_security_group_id" { value = module.api.security_group_id }
 output "cloudfront_domain" {
   value = aws_cloudfront_distribution.this.domain_name
 }
+
+output "notify_queue_url" {
+  value = module.notify_queue.url
+}
+
+output "notify_dlq_url" {
+  value = module.notify_queue.dlq_url
+}

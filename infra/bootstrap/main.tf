@@ -269,3 +269,34 @@ resource "aws_s3_bucket_cors_configuration" "media" {
     max_age_seconds = 3000
   }
 }
+
+# The hosted zone already exists; it's only read here, never managed
+data "aws_route53_zone" "lab" {
+  name = "lab.irum.dev"
+}
+
+# Lets SES send email as …@smartdine.lab.irum.dev. Lives in bootstrap so the
+# verification survives the destroy pipeline.
+resource "aws_sesv2_email_identity" "reports" {
+  email_identity = "smartdine.lab.irum.dev"
+}
+
+# DKIM: mail providers check these signatures before trusting the email (fix 6).
+# Easy DKIM always issues exactly 3 tokens, so count works where for_each can't (fix 7).
+resource "aws_route53_record" "ses_dkim" {
+  count   = 3
+  zone_id = data.aws_route53_zone.lab.zone_id
+  name    = "${aws_sesv2_email_identity.reports.dkim_signing_attributes[0].tokens[count.index]}._domainkey.smartdine.lab.irum.dev"
+  type    = "CNAME"
+  ttl     = 600
+  records = ["${aws_sesv2_email_identity.reports.dkim_signing_attributes[0].tokens[count.index]}.dkim.amazonses.com"]
+}
+
+# DMARC in monitor-only mode: improves deliverability without rejecting anything
+resource "aws_route53_record" "dmarc" {
+  zone_id = data.aws_route53_zone.lab.zone_id
+  name    = "_dmarc.smartdine.lab.irum.dev"
+  type    = "TXT"
+  ttl     = 600
+  records = ["v=DMARC1; p=none;"]
+}
