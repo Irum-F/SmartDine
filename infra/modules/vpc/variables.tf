@@ -18,3 +18,8 @@ variable "nat_eip_allocation_id" {
   type        = string
   description = "Allocation ID of a pre-created Elastic IP for the NAT gateway"
 }
+
+variable "region" {
+  description = "Region, used to name the S3 endpoint service"
+  type        = string
+}
