@@ -47,7 +47,7 @@ data "aws_s3_bucket" "media" {
 
 # Secret header CloudFront adds to every request; the load balancer refuses requests without it
 resource "random_password" "origin_secret" {
-  length  = 48
+  length  = 50
   special = false
 }
 
