@@ -61,6 +61,7 @@ module "vpc" {
   cidr                  = "10.20.0.0/16"
   az_count              = 2
   nat_eip_allocation_id = data.aws_eip.nat.id
+  region = var.region
 }
 
 # ---------------------------------------------------------------------------

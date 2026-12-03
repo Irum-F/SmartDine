@@ -87,3 +87,14 @@ resource "aws_route_table_association" "private" {
   subnet_id      = aws_subnet.private[count.index].id
   route_table_id = aws_route_table.private.id
 }
+
+# Free: S3 traffic from private subnets (ECR image layers, menu photos) skips the NAT gateway
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.this.id
+  service_name      = "com.amazonaws.${var.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.private.id] # ← your private route table's resource name
+
+  tags = { Name = "${var.name}-s3-endpoint" }
+}
+
