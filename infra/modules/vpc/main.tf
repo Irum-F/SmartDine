@@ -97,3 +97,4 @@ resource "aws_vpc_endpoint" "s3" {
 
   tags = { Name = "${var.name}-s3-endpoint" }
 }
+
