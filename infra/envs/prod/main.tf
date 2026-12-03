@@ -197,12 +197,14 @@ module "api" {
   memory                = 1024 # room for resizing photos
 
   environment = {
-    NODE_ENV         = "production"
-    PORT             = "4000"
-    APP_ORIGIN       = "https://${var.domain}"
-    MEDIA_BUCKET     = data.aws_s3_bucket.media.bucket
-    AWS_REGION       = var.region
-    TRUST_PROXY_HOPS = "2" # CloudFront + load balancer
+    NODE_ENV                   = "production"
+    PORT                       = "4000"
+    APP_ORIGIN                 = "https://${var.domain}"
+    MEDIA_BUCKET               = data.aws_s3_bucket.media.bucket
+    AWS_REGION                 = var.region
+    TRUST_PROXY_HOPS           = "2" # CloudFront + load balancer
+    NOTIFY_QUEUE_URL           = module.notify_queue.url
+    EMAIL_VERIFICATION_ENABLED = "true"
   }
 
   secrets = {
@@ -219,6 +221,17 @@ data "aws_iam_policy_document" "api_media" {
     sid       = "UploadInbox"
     actions   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"]
     resources = ["${data.aws_s3_bucket.media.arn}/uploads/*"]
+  }
+
+  statement {
+    sid       = "QueueTestReports"
+    actions   = ["sqs:SendMessage"]
+    resources = [module.notify_queue.arn]
+  }
+  statement {
+    sid       = "VerifyReportEmails"
+    actions   = ["ses:CreateEmailIdentity", "ses:GetEmailIdentity"]
+    resources = [local.ses_identities_arn]
   }
 
   # Finished photos, which CloudFront serves
@@ -240,4 +253,104 @@ module "redis" {
   vpc_id                     = module.vpc.vpc_id
   subnet_ids                 = module.vpc.private_subnet_ids
   allowed_security_group_ids = [module.api.security_group_id]
+}
+
+data "aws_ecr_repository" "notifier" {
+  name = "${var.project}-notifier"
+}
+
+data "aws_ssm_parameter" "notifier_image_tag" {
+  name = "/${var.project}/notifier/image-tag"
+}
+
+module "notify_queue" {
+  source = "../../modules/queue"
+  name   = "${var.project}-notifications"
+}
+
+locals {
+  ses_identities_arn = "arn:aws:ses:${var.region}:${data.aws_caller_identity.current.account_id}:identity/*"
+}
+
+data "aws_iam_policy_document" "notifier" {
+  statement {
+    sid       = "ConsumeQueue"
+    actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]
+    resources = [module.notify_queue.arn]
+  }
+  statement {
+    sid       = "SendReports"
+    actions   = ["ses:SendEmail"]
+    resources = [local.ses_identities_arn]
+  }
+}
+
+module "notifier" {
+  source              = "../../modules/ecs-worker"
+  name                = "${var.project}-notifier"
+  region              = var.region
+  cluster_id          = module.ecs_cluster.cluster_id
+  execution_role_arn  = module.ecs_cluster.execution_role_arn
+  execution_role_name = module.ecs_cluster.execution_role_name
+  vpc_id              = module.vpc.vpc_id
+  subnet_ids          = module.vpc.private_subnet_ids
+  image               = "${data.aws_ecr_repository.notifier.repository_url}:${nonsensitive(data.aws_ssm_parameter.notifier_image_tag.value)}"
+
+  environment = {
+    NODE_ENV              = "production"
+    AWS_REGION            = var.region
+    NOTIFY_QUEUE_URL      = module.notify_queue.url
+    REPORT_FROM           = "SmartDine Reports <reports@${var.domain}>"
+    REPORT_HOUR           = "6"
+    APP_URL               = "https://${var.domain}"
+    PHONE_RETENTION_HOURS = "6"
+  }
+
+  secrets = {
+    MONGODB_URI = data.aws_secretsmanager_secret.mongodb.arn # ← the same data source your api module uses
+  }
+
+  task_role_policy_json = data.aws_iam_policy_document.notifier.json
+}
+
+resource "aws_iam_role" "report_scheduler" {
+  name = "${var.project}-report-scheduler"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "scheduler.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id } }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "report_scheduler" {
+  name = "send-ticks"
+  role = aws_iam_role.report_scheduler.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "sqs:SendMessage", Resource = module.notify_queue.arn }]
+  })
+}
+
+# Every hour at :05. Each tick sends any report that's due and not yet sent (fix 3).
+resource "aws_scheduler_schedule" "report_tick" {
+  name                = "${var.project}-report-tick"
+  schedule_expression = "cron(5 * * * ? *)"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = module.notify_queue.arn
+    role_arn = aws_iam_role.report_scheduler.arn
+    input    = jsonencode({ type = "report.tick" })
+
+    retry_policy {
+      maximum_retry_attempts = 3
+    }
+  }
 }
