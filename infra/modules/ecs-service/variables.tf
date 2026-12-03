@@ -67,3 +67,9 @@ variable "task_role_policy_json" {
   type        = string
   default     = null
 }
+
+variable "attach_task_policy" {
+  description = "Attach task_role_policy_json to the task role. A plain true/false so it's known at plan time, even when the policy mentions resources that don't exist yet."
+  type        = bool
+  default     = false
+}
