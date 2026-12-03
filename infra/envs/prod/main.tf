@@ -193,6 +193,7 @@ module "api" {
   sticky_sessions       = true
   origin_secret         = random_password.origin_secret.result
   task_role_policy_json = data.aws_iam_policy_document.api_media.json
+  attach_task_policy    = true
   cpu                   = 512
   memory                = 1024 # room for resizing photos
 
@@ -310,6 +311,7 @@ module "notifier" {
   MONGODB_URI = data.aws_secretsmanager_secret.mongodb_uri.arn }
 
   task_role_policy_json = data.aws_iam_policy_document.notifier.json
+  attach_task_policy    = true
 }
 
 resource "aws_iam_role" "report_scheduler" {
