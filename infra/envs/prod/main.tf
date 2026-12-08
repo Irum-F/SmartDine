@@ -255,6 +255,7 @@ module "redis" {
   vpc_id                     = module.vpc.vpc_id
   subnet_ids                 = module.vpc.private_subnet_ids
   allowed_security_group_ids = [module.api.security_group_id]
+  node_type = "cache.t3.micro"
 }
 
 data "aws_ecr_repository" "notifier" {
