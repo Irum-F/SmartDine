@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import AdminFrame from '../../../../components/admin/AdminFrame.js';
 import { MANAGERS } from '../../../../lib/kitchen.js';
 import { errorText, useStaff, useStaffApi } from '../../../../lib/staff.js';
+import GamesToggle from '../../../../components/admin/GamesToggle.js';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -127,6 +128,8 @@ export default function AdminSettingsPage() {
             Show veg and non-veg symbols on the menu
           </label>
         </div>
+
+        <GamesToggle />
 
         <div className="box">
           <h3>Daily report</h3>

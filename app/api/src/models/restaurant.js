@@ -15,6 +15,7 @@ const restaurantSchema = new mongoose.Schema(
       enabled: { type: Boolean, default: true },
       email: { type: String, trim: true, lowercase: true },
     },
+    games: { enabled: { type: Boolean, default: true } }, // owner's on/off switch for table games
     categories: { type: [String], default: [] },       
 
     openingHours: [

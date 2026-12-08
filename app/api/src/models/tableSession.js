@@ -28,6 +28,7 @@ const tableSessionSchema = new mongoose.Schema(
     billMinor: Number,
     paymentMethod: { type: String, enum: ['upi', 'cash', 'card', 'other'] },
     tableName: String,
+    gameLockUntil: Date, // a game is running at this table until this time
     lastRenamedAt: Date,
     cart: { type: [cartLineSchema], default: [] },
   },
