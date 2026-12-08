@@ -9,6 +9,9 @@ const orderItemSchema = new mongoose.Schema(
     variantName: { type: String },
     modifiers: [{ _id: false, group: String, option: String, priceDeltaMinor: Number }],
     unitPriceMinor: { type: Number, required: true }, // variant price + modifiers, at order time
+    playerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Player' }, // who added it (empty for staff-mode orders)
+    shared: { type: Boolean, default: false },
+    sharedWith: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Player' }],
     qty: { type: Number, required: true, min: 1, max: 50 },
     notes: { type: String, maxlength: 200, default: '' },
   },

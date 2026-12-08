@@ -85,6 +85,16 @@ export default function FloorPage() {
     }
   }, [call, loadDetails]);
 
+  // Cart and lobby changes are frequent: reload the full table list at most once every 3 seconds
+  const syncTimer = useRef(null);
+  const scheduleSync = useCallback(() => {
+    if (syncTimer.current) return;
+    syncTimer.current = setTimeout(() => {
+      syncTimer.current = null;
+      sync();
+    }, 3000);
+  }, [sync]);
+
   const status = useLiveSocket({
     enabled: Boolean(me),
     onSync: sync,
@@ -92,6 +102,10 @@ export default function FloorPage() {
       'order:update': (o) => {
         setOrders((prev) => applyUpdate(prev, o));
         if (o.tableNumber === selectedRef.current) loadDetails();
+      },
+      'table:update': (t) => {
+        if (t.tableNumber === selectedRef.current) loadDetails();
+        scheduleSync();
       },
       'request:update': (r) => {
         if (r.status === 'open' && !seenRequests.current.has(r.id)) {
@@ -205,7 +219,7 @@ export default function FloorPage() {
     <div key={r.id} className="request">
       <span>
         {withTable && `Table ${r.tableNumber}: `}
-        {r.type === 'bill' ? 'wants the bill' : 'needs help'} · {minutesSince(r.createdAt, now)} min
+        {r.type === 'bill' ? 'wants the bill' : r.type === 'water' ? 'would like water' : 'needs help'} · {minutesSince(r.createdAt, now)} min
       </span>
       <button className="btn small" onClick={() => resolve(r)}>Done</button>
     </div>
@@ -257,6 +271,11 @@ export default function FloorPage() {
             >
               <span className="table-num">Table {t.number}</span>
               <span className="muted">{t.session ? `Open · ${minutesSince(t.session.openedAt, now)} min` : 'Free'}</span>
+              {t.session?.tableName && (
+                <span className="muted">
+                  {t.session.tableName} · {t.session.players} 👤
+                </span>
+              )}
               <span className="badges">
                 {tableOrders.length > 0 && <span className="pill">{tableOrders.length} in progress</span>}
                 {ready > 0 && <span className="pill live">{ready} ready to serve</span>}
@@ -290,6 +309,26 @@ export default function FloorPage() {
           {selected.session && (
             <>
               <p className="muted">Open for {minutesSince(selected.session.openedAt, now)} min</p>
+              {details?.players?.length > 0 && (
+                <div className="box">
+                  <h3>
+                    {details.session.tableName} · {details.players.length} at the table
+                  </h3>
+                  {details.players.map((p) => {
+                    const share = details.split.byItem.find((s) => s.playerId === p.id);
+                    return (
+                      <div className="row" key={p.id} style={{ justifyContent: 'space-between' }}>
+                        <span>
+                          {p.avatar} {p.name}
+                        </span>
+                        <span>
+                          {money(share?.amountMinor ?? 0)} {p.paid && <span className="pill live">paid</span>}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               {requestList.filter((r) => r.tableNumber === selected.number).map((r) => requestRow(r, false))}
               {!details && <p className="muted">Loading orders…</p>}
               {details?.orders.length === 0 && <p className="muted">No orders yet.</p>}

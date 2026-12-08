@@ -54,3 +54,9 @@ const reportSchema = new mongoose.Schema(
 );
 reportSchema.index({ restaurantId: 1, businessDate: 1 }, { unique: true });
 export const Report = mongoose.model('Report', reportSchema);
+
+// Only for the safety-net purge of numbers on players
+export const Player = mongoose.model(
+  'Player',
+  new mongoose.Schema({ phone: String }, { collection: 'players', timestamps: { createdAt: true, updatedAt: false } })
+);

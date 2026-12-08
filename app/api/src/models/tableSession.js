@@ -1,5 +1,18 @@
 import mongoose from 'mongoose';
 
+// One line in the table's shared cart. Its _id is the line id the phones use.
+const cartLineSchema = new mongoose.Schema({
+  playerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Player', required: true },
+  menuItemId: { type: mongoose.Schema.Types.ObjectId, ref: 'MenuItem', required: true },
+  variantName: String,
+  modifiers: [{ _id: false, group: String, option: String }],
+  qty: { type: Number, min: 1, max: 50, required: true },
+  notes: { type: String, default: '' },
+  shared: { type: Boolean, default: false },
+  sharedWith: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Player' }], // empty = everyone at the table
+  addedAt: { type: Date, default: Date.now },
+});
+
 const tableSessionSchema = new mongoose.Schema(
   {
     restaurantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Restaurant', required: true },
@@ -14,6 +27,9 @@ const tableSessionSchema = new mongoose.Schema(
     openedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff' },
     billMinor: Number,
     paymentMethod: { type: String, enum: ['upi', 'cash', 'card', 'other'] },
+    tableName: String,
+    lastRenamedAt: Date,
+    cart: { type: [cartLineSchema], default: [] },
   },
   { timestamps: true }
 );
