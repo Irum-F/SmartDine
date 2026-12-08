@@ -6,7 +6,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 process.env.NODE_ENV = 'test';
 process.env.MONGODB_URI = 'mongodb://not-used-in-tests';
 
-const { AuditLog, Order, Report, Restaurant, TableSession } = await import('../src/models.js');
+const { AuditLog, Order, Report, Restaurant, TableSession, Player } = await import('../src/models.js');
 const { lastCompletedBusinessDay } = await import('../src/time.js');
 const { buildReport, renderEmail } = await import('../src/report.js');
 const { MAX_ATTEMPTS, runDailyReports } = await import('../src/reports.js');
@@ -23,7 +23,7 @@ after(async () => {
   await mongoose.disconnect();
   await mongod.stop();
 });
-beforeEach(() => Promise.all([Restaurant, TableSession, Order, AuditLog, Report].map((m) => m.deleteMany({}))));
+beforeEach(() => Promise.all([Restaurant, TableSession, Order, AuditLog, Report, Player].map((m) => m.deleteMany({}))));
 
 const T = (iso) => new Date(iso);
 const RID = new mongoose.Types.ObjectId();

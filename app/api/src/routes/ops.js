@@ -17,6 +17,9 @@ import { objectId, idempotencyKey, orderBody, badRequest } from '../lib/validati
 import { randomBytes } from 'node:crypto';
 import { publicMenuItem, sortMenu } from '../services/menu.js';
 import { audit } from '../services/audit.js';
+import { Player } from '../models/player.js';
+import { splitBill } from '../services/split.js';
+import { randomTableName } from '../services/tableNames.js';
 
 export const opsRouter = Router();
 
@@ -31,13 +34,22 @@ opsRouter.get('/tables', requireStaff({ roles: FLOOR }), async (req, res) => {
   const restaurantId = req.staff.restaurantId;
   const [tables, sessions] = await Promise.all([
     Table.find({ restaurantId, active: true }).sort({ number: 1 }),
-    TableSession.find({ restaurantId, status: 'open' }),
+    TableSession.find({ restaurantId, status: 'open' }, 'tableId tableName createdAt'), // not the cart: it can be big
   ]);
+  const counts = await Player.aggregate([
+    { $match: { sessionId: { $in: sessions.map((s) => s._id) } } },
+    { $group: { _id: '$sessionId', n: { $sum: 1 } } },
+  ]);
+  const guests = new Map(counts.map((c) => [String(c._id), c.n]));
   const byTable = new Map(sessions.map((s) => [String(s.tableId), s]));
   res.json(
     tables.map((t) => {
       const s = byTable.get(String(t._id));
-      return { id: t._id, number: t.number, session: s ? { id: s._id, openedAt: s.createdAt } : null };
+      return {
+        id: t._id,
+        number: t.number,
+        session: s ? { id: s._id, openedAt: s.createdAt, tableName: s.tableName, players: guests.get(String(s._id)) ?? 0 } : null,
+      };
     })
   );
 });
@@ -54,6 +66,7 @@ opsRouter.post('/tables/:tableId/open', requireStaff({ roles: FLOOR }), async (r
       restaurantId: table.restaurantId,
       tableId: table._id,
       tableNumber: table.number,
+      tableName: randomTableName(),
       openedBy: req.staff._id,
     });
     emitSessionOpened(session);
@@ -277,18 +290,24 @@ opsRouter.get('/menu', requireStaff({ roles: ALL_STAFF }), async (req, res) => {
 });
 
 // Everything a table ordered in one session, with the running bill
+// Everything a table ordered in one visit, the running bill, and who owes what
 opsRouter.get('/sessions/:sessionId/orders', requireStaff({ roles: FLOOR }), async (req, res) => {
   const id = objectId.safeParse(req.params.sessionId);
   if (!id.success) return badRequest(res, id.error.issues);
   const session = await TableSession.findOne({ _id: id.data, restaurantId: req.staff.restaurantId });
   if (!session) return res.status(404).json({ error: 'Session not found', code: 'NOT_FOUND' });
 
-  const orders = await Order.find({ sessionId: session._id }).sort({ createdAt: 1 });
+  const [orders, players] = await Promise.all([
+    Order.find({ sessionId: session._id }).sort({ createdAt: 1 }),
+    Player.find({ sessionId: session._id }).sort({ createdAt: 1 }).lean(),
+  ]);
   const billMinor = orders.filter((o) => o.status !== 'cancelled').reduce((sum, o) => sum + o.totalMinor, 0);
   res.json({
-    session: { id: session._id, tableNumber: session.tableNumber, status: session.status, openedAt: session.createdAt },
+    session: { id: session._id, tableNumber: session.tableNumber, tableName: session.tableName, status: session.status, openedAt: session.createdAt },
     billMinor,
     orders: orders.map(publicOrder),
+    players: players.map((p) => ({ id: p._id, name: p.name, avatar: p.avatar, paid: Boolean(p.paidAt) })),
+    split: splitBill({ orders, players: players.map((p) => ({ id: String(p._id) })) }),
   });
 });
 

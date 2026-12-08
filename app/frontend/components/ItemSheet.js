@@ -4,11 +4,22 @@ import { useState } from 'react';
 import Sheet from './Sheet.js';
 import { choiceError, unitPrice } from '../lib/cart.js';
 
-export default function ItemSheet({ item, money, onAdd, onClose }) {
-  const [variantName, setVariantName] = useState(item.variants[0]?.name);
+export default function ItemSheet({ item, money, onAdd, onClose, players }) {  const [variantName, setVariantName] = useState(item.variants[0]?.name);
   const [modifiers, setModifiers] = useState([]);
   const [qty, setQty] = useState(1);
   const [notes, setNotes] = useState('');
+    const [shared, setShared] = useState(false);
+  const [sharedWith, setSharedWith] = useState([]); // empty = everyone at the table
+
+  function toggleSharer(id) {
+    setSharedWith((cur) => {
+      const all = players.map((p) => p.id);
+      const selected = cur.length ? cur : all;
+      const next = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+      if (next.length === 0) return cur; // at least one person shares it
+      return next.length === all.length ? [] : next;
+    });
+  }
   const [zoomed, setZoomed] = useState(false); // full-screen photo
 
   const isChosen = (group, option) => modifiers.some((m) => m.group === group.name && m.option === option.name);
@@ -41,8 +52,18 @@ export default function ItemSheet({ item, money, onAdd, onClose }) {
           <button
             className="btn primary"
             disabled={Boolean(error)}
-            onClick={() => onAdd({ menuItemId: item.id, variantName, modifiers, qty, notes: notes.trim() })}
-          >
+            onClick={() =>
+              onAdd({
+                menuItemId: item.id,
+                variantName,
+                modifiers,
+                qty,
+                notes: notes.trim(),
+                shared,
+                sharedWith: shared ? sharedWith : [],
+              })
+            }          
+            >
             {error ?? `Add · ${money(unit * qty)}`}
           </button>
         </div>
@@ -97,6 +118,32 @@ export default function ItemSheet({ item, money, onAdd, onClose }) {
           </div>
         </div>
       ))}
+
+      {players?.length > 1 && (
+        <div className="group">
+          <label className="check">
+            <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
+            Shared dish (split the cost)
+          </label>
+          {shared && (
+            <>
+              <p className="hint">{sharedWith.length ? 'Split between the people selected' : 'Split between everyone at the table'}</p>
+              <div className="chips">
+                {players.map((p) => (
+                  <button
+                    key={p.id}
+                    className="choice"
+                    aria-pressed={sharedWith.length === 0 || sharedWith.includes(p.id)}
+                    onClick={() => toggleSharer(p.id)}
+                  >
+                    {p.avatar} {p.name}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="group">
         <label className="group-title" htmlFor="notes">

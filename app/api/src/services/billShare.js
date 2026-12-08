@@ -1,4 +1,5 @@
 import { maskPhone } from '../lib/phone.js';
+import { splitBill } from './split.js';
 
 const PAYMENT_LABEL = { upi: 'UPI', cash: 'cash', card: 'card', other: 'another method' };
 
@@ -32,18 +33,29 @@ export function billText({ restaurant, session, orders }) {
     `*Total: ${money(session.billMinor, restaurant)}*${paidBy}`,
     '',
     'Thank you for dining with us!',
-    '_Order summary, not a tax invoice._', // fix 9
+    '_Order summary, not a tax invoice._',
   ].join('\n');
 }
 
-// One link per guest at the table who asked for a copy. Built at close time and never stored (fix 8).
-export function billShareLinks({ restaurant, session, orders }) {
+// One link per guest who asked for a copy, built at close time and never stored.
+// People who joined the table also get their own share of the bill.
+export function billShareLinks({ restaurant, session, orders, players = [] }) {
   if (!session.billMinor) return [];
-  const phones = [...new Set(orders.filter((o) => o.notifyConsent && o.guestPhone).map((o) => o.guestPhone))];
-  if (!phones.length) return [];
-  const text = encodeURIComponent(billText({ restaurant, session, orders }));
-  return phones.map((phone) => ({
+  const split = splitBill({ orders, players: players.map((p) => ({ id: String(p._id) })) });
+  const shareOf = new Map(split.byItem.map((s) => [s.playerId, s.amountMinor]));
+  const base = billText({ restaurant, session, orders });
+
+  const recipients = new Map(); // phone → message
+  for (const p of players) {
+    if (p.notifyConsent && p.phone) {
+      recipients.set(p.phone, `${base}\n\nYour share: ${money(shareOf.get(String(p._id)) ?? 0, restaurant)}`);
+    }
+  }
+  for (const o of orders) {
+    if (o.notifyConsent && o.guestPhone && !recipients.has(o.guestPhone)) recipients.set(o.guestPhone, base);
+  }
+  return [...recipients].map(([phone, text]) => ({
     to: maskPhone(phone),
-    url: `https://wa.me/${phone.replace(/^\+/, '')}?text=${text}`, // WhatsApp's official click-to-chat link
+    url: `https://wa.me/${phone.replace(/^\+/, '')}?text=${encodeURIComponent(text)}`,
   }));
 }

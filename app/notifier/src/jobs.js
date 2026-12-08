@@ -1,5 +1,5 @@
 import { logger } from './logger.js';
-import { Order, Report } from './models.js';
+import { Order, Player, Report } from './models.js';
 
 // A crash mid-send leaves a report "sending": hand it back to the next tick
 export async function releaseStuckReports({ now = () => new Date() } = {}) {
@@ -12,12 +12,14 @@ export async function releaseStuckReports({ now = () => new Date() } = {}) {
 
 // Safety net behind the API deleting numbers when a table closes (a table that's never closed, for example)
 export async function purgePhones({ hours, now = () => new Date() }) {
-  const res = await Order.updateMany(
-    { guestPhone: { $exists: true }, createdAt: { $lt: new Date(now().getTime() - hours * 3_600_000) } },
-    { $unset: { guestPhone: '' } }
-  );
-  if (res.modifiedCount) logger.info({ purged: res.modifiedCount }, 'Deleted old phone numbers');
-  return res.modifiedCount;
+  const before = new Date(now().getTime() - hours * 3_600_000);
+  const [orders, players] = await Promise.all([
+    Order.updateMany({ guestPhone: { $exists: true }, createdAt: { $lt: before } }, { $unset: { guestPhone: '' } }),
+    Player.updateMany({ phone: { $exists: true }, createdAt: { $lt: before } }, { $unset: { phone: '' } }),
+  ]);
+  const purged = orders.modifiedCount + players.modifiedCount;
+  if (purged) logger.info({ purged }, 'Deleted old phone numbers');
+  return purged;
 }
 
 // setInterval that never overlaps itself and never crashes the process

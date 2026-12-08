@@ -79,3 +79,11 @@ export function disconnectTable(tableId) {
 export function emitConfigChanged(restaurantId) {
   send([rooms.menu(restaurantId), rooms.kitchen(restaurantId), rooms.floor(restaurantId)], 'config:changed', {});
 }
+
+// Someone joined, renamed, changed the cart or marked themselves paid: the table's phones and the floor refresh
+export function emitTableChanged(session) {
+  send([rooms.session(session._id), rooms.floor(session.restaurantId)], 'table:update', {
+    sessionId: session._id,
+    tableNumber: session.tableNumber,
+  });
+}

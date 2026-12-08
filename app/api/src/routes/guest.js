@@ -9,11 +9,14 @@ import { Order } from '../models/order.js';
 import { TableSession } from '../models/tableSession.js';
 import { StaffRequest } from '../models/staffRequest.js';
 import { isOpenNow } from '../lib/hours.js';
-import { createOrder, publicOrder } from '../services/orders.js';
+import { createOrder, publicOrder, priceOrder } from '../services/orders.js';
 import { objectId, idempotencyKey, orderBody, badRequest } from '../lib/validation.js';
 import { randomUUID } from 'node:crypto';
 import { publicMenuItem, sortMenu } from '../services/menu.js';
-import { emitOrder, emitRequest } from '../realtime/events.js';
+import { emitOrder, emitRequest, emitTableChanged } from '../realtime/events.js';
+import { Player } from '../models/player.js';
+import { splitBill } from '../services/split.js';
+import { AVATARS, randomPlayerName, randomTableName } from '../services/tableNames.js';
 
 const DEVICE_COOKIE = 'sd_device';
 
@@ -155,9 +158,8 @@ guestRouter.post('/:qrToken/orders/:orderId/cancel', loadTable, async (req, res)
   res.json(publicOrder(order));
 });
 
-// "Call staff" and "Request bill". Pressing twice doesn't create two requests.
-const requestBody = z.object({ type: z.enum(['help', 'bill']) });
-
+// Pressing twice doesn't create two requests.
+const requestBody = z.object({ type: z.enum(['help', 'bill', 'water']) });
 guestRouter.post('/:qrToken/requests', loadTable, async (req, res) => {
   const body = requestBody.safeParse(req.body);
   if (!body.success) return badRequest(res, body.error.issues);
@@ -186,4 +188,297 @@ guestRouter.post('/:qrToken/requests', loadTable, async (req, res) => {
   emitRequest(request);
 
   res.status(201).json({ id: request._id, type: request.type, status: request.status });
+});
+
+/* ------------------------------ The table: players, shared cart, split bill ------------------------------ */
+
+const TABLE_LIMIT = 12; // fix 10
+const MAX_CART_LINES = 60;
+
+const notOpen = (res) =>
+  res.status(403).json({ error: "This table isn't open yet. Please ask a member of staff.", code: 'TABLE_NOT_OPEN' });
+
+async function playerFor(req, session) {
+  const device = req.cookies?.[DEVICE_COOKIE];
+  return device ? Player.findOne({ sessionId: session._id, deviceId: device }) : null;
+}
+
+const publicPlayer = (p) => ({ id: p._id, name: p.name, avatar: p.avatar, paid: Boolean(p.paidAt) });
+const publicLine = (l) => ({
+  id: l._id,
+  playerId: l.playerId,
+  menuItemId: l.menuItemId,
+  variantName: l.variantName,
+  modifiers: l.modifiers,
+  qty: l.qty,
+  notes: l.notes,
+  shared: l.shared,
+  sharedWith: l.sharedWith,
+});
+
+// Lines read back from MongoDB hold ObjectIds; the pricing code expects plain strings (fix 6)
+const toOrderLine = (l) => ({
+  menuItemId: String(l.menuItemId),
+  variantName: l.variantName || undefined,
+  modifiers: (l.modifiers ?? []).map(({ group, option }) => ({ group, option })),
+  qty: l.qty,
+  notes: l.notes || undefined,
+  playerId: l.playerId,
+  shared: Boolean(l.shared),
+  sharedWith: l.sharedWith ?? [],
+});
+
+// Everything a phone at the table needs in one snapshot
+guestRouter.get('/:qrToken/table', loadTable, async (req, res) => {
+  deviceId(req, res); // give this phone its id now, so it can join
+  const session = await findOpenSession(req.table);
+  if (!session) return res.json({ open: false });
+
+  const [players, me, orders] = await Promise.all([
+    Player.find({ sessionId: session._id }).sort({ createdAt: 1 }),
+    playerFor(req, session),
+    Order.find({ sessionId: session._id }).lean(),
+  ]);
+  res.json({
+    open: true,
+    tableName: session.tableName,
+    me: me ? { ...publicPlayer(me), whatsapp: { on: me.notifyConsent, phone: me.phone ?? '' } } : null,
+    suggestedName: me ? null : randomPlayerName(),
+    avatars: AVATARS,
+    limit: TABLE_LIMIT,
+    players: players.map(publicPlayer),
+    cart: session.cart.map(publicLine),
+    bill: splitBill({ orders, players: players.map((p) => ({ id: String(p._id) })) }),
+  });
+});
+
+// Letters, numbers and spaces only: no links or junk on everyone's screen (fix 7)
+const nameField = z
+  .string()
+  .trim()
+  .min(1, 'Enter a name')
+  .max(20, 'Use 20 characters or fewer')
+  .regex(/^[\p{L}\p{N} .'_-]+$/u, 'Use letters, numbers and spaces only');
+const avatarField = z.enum(AVATARS);
+const phoneField = z.string().regex(/^\+[1-9]\d{7,14}$/, 'Enter a valid mobile number');
+
+const joinBody = z.object({ name: nameField, avatar: avatarField });
+
+guestRouter.post('/:qrToken/join', loadTable, async (req, res) => {
+  const body = joinBody.safeParse(req.body);
+  if (!body.success) return badRequest(res, body.error.issues);
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+
+  const device = deviceId(req, res);
+  const existing = await Player.exists({ sessionId: session._id, deviceId: device });
+  if (!existing && (await Player.countDocuments({ sessionId: session._id })) >= TABLE_LIMIT) {
+    return res.status(409).json({ error: `This table already has ${TABLE_LIMIT} people`, code: 'TABLE_FULL' });
+  }
+
+  const player = await Player.findOneAndUpdate(
+    { sessionId: session._id, deviceId: device },
+    { $set: { name: body.data.name, avatar: body.data.avatar }, $setOnInsert: { restaurantId: session.restaurantId } },
+    { upsert: true, new: true }
+  );
+  emitTableChanged(session);
+  res.json(publicPlayer(player));
+});
+
+const meBody = z.object({
+  name: nameField.optional(),
+  avatar: avatarField.optional(),
+  whatsapp: z
+    .object({ on: z.boolean(), phone: phoneField.optional() })
+    .refine((w) => !w.on || w.phone, 'Enter your WhatsApp number')
+    .optional(),
+});
+
+guestRouter.patch('/:qrToken/me', loadTable, async (req, res) => {
+  const body = meBody.safeParse(req.body ?? {});
+  if (!body.success) return badRequest(res, body.error.issues);
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+  const me = await playerFor(req, session);
+  if (!me) return res.status(409).json({ error: 'Join the table first', code: 'JOIN_FIRST' });
+
+  if (body.data.name) me.name = body.data.name;
+  if (body.data.avatar) me.avatar = body.data.avatar;
+  if (body.data.whatsapp) {
+    me.notifyConsent = body.data.whatsapp.on;
+    me.phone = body.data.whatsapp.on ? body.data.whatsapp.phone : undefined; // turning it off deletes the number
+  }
+  await me.save();
+  emitTableChanged(session);
+  res.json(publicPlayer(me));
+});
+
+guestRouter.post('/:qrToken/table-name', loadTable, async (req, res) => {
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+  // One new name every 3 seconds per table, so nobody can spam the 🎲
+  const renamed = await TableSession.findOneAndUpdate(
+    {
+      _id: session._id,
+      status: 'open',
+      $or: [{ lastRenamedAt: { $exists: false } }, { lastRenamedAt: { $lt: new Date(Date.now() - 3000) } }],
+    },
+    { tableName: randomTableName(), lastRenamedAt: new Date() },
+    { new: true }
+  );
+  if (!renamed) return res.status(429).json({ error: 'Give it a second', code: 'RATE_LIMITED' });
+  emitTableChanged(renamed);
+  res.json({ tableName: renamed.tableName });
+});
+
+const cartBody = z.object({
+  menuItemId: objectId,
+  variantName: z.string().max(60).optional(),
+  modifiers: z.array(z.object({ group: z.string().max(60), option: z.string().max(60) })).max(20).optional(),
+  qty: z.number().int().min(1).max(50),
+  notes: z.string().trim().max(200).optional(),
+  shared: z.boolean().optional(),
+  sharedWith: z.array(objectId).max(TABLE_LIMIT).optional(),
+});
+
+guestRouter.post('/:qrToken/cart', loadTable, async (req, res) => {
+  const body = cartBody.safeParse(req.body);
+  if (!body.success) return badRequest(res, body.error.issues);
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+  const me = await playerFor(req, session);
+  if (!me) return res.status(409).json({ error: 'Join the table first', code: 'JOIN_FIRST' });
+
+  // The same checks as ordering, so the cart never holds something that can't be ordered.
+  // A problem throws an OrderError, which the error handler turns into a clear 400 or 409.
+  await priceOrder(session.restaurantId, [toOrderLine({ ...body.data, playerId: me._id })]);
+
+  // Only people actually at this table can share a dish
+  const sharers = body.data.shared && body.data.sharedWith?.length
+    ? (await Player.find({ sessionId: session._id, _id: { $in: body.data.sharedWith } }, '_id')).map((p) => p._id)
+    : [];
+  const line = {
+    playerId: me._id,
+    menuItemId: body.data.menuItemId,
+    variantName: body.data.variantName,
+    modifiers: body.data.modifiers ?? [],
+    qty: body.data.qty,
+    notes: body.data.notes ?? '',
+    shared: Boolean(body.data.shared),
+    sharedWith: sharers,
+  };
+
+  const updated = await TableSession.findOneAndUpdate(
+    { _id: session._id, status: 'open', [`cart.${MAX_CART_LINES - 1}`]: { $exists: false } }, // fix 10
+    { $push: { cart: line } },
+    { new: true }
+  );
+  if (!updated) return res.status(409).json({ error: 'The table cart is full. Send it first.', code: 'CART_FULL' });
+  emitTableChanged(session);
+  res.status(201).json(publicLine(updated.cart.at(-1)));
+});
+
+const qtyBody = z.object({ qty: z.number().int().min(0).max(50) });
+
+// Only the person who added a line can change it. qty 0 removes it.
+guestRouter.patch('/:qrToken/cart/:lineId', loadTable, async (req, res) => {
+  const lineId = objectId.safeParse(req.params.lineId);
+  if (!lineId.success) return badRequest(res, lineId.error.issues);
+  const body = qtyBody.safeParse(req.body ?? {});
+  if (!body.success) return badRequest(res, body.error.issues);
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+  const me = await playerFor(req, session);
+  if (!me) return res.status(409).json({ error: 'Join the table first', code: 'JOIN_FIRST' });
+
+  let changed;
+  if (body.data.qty === 0) {
+    const r = await TableSession.updateOne({ _id: session._id }, { $pull: { cart: { _id: lineId.data, playerId: me._id } } });
+    changed = r.modifiedCount > 0;
+  } else {
+    const r = await TableSession.updateOne(
+      { _id: session._id, cart: { $elemMatch: { _id: lineId.data, playerId: me._id } } },
+      { $set: { 'cart.$.qty': body.data.qty } }
+    );
+    changed = r.matchedCount > 0;
+  }
+  if (!changed) return res.status(404).json({ error: "That line isn't yours, or it was already sent", code: 'NOT_FOUND' });
+  emitTableChanged(session);
+  res.json({ id: lineId.data, qty: body.data.qty });
+});
+
+const sendBody = z.object({
+  lineIds: z.array(objectId).min(1).max(MAX_CART_LINES),
+  expectedTotalMinor: z.number().int().min(0),
+});
+
+// Anyone at the table can send the whole cart as one order
+guestRouter.post('/:qrToken/cart/send', orderLimiter, loadTable, async (req, res) => {
+  const key = idempotencyKey.safeParse(req.get('Idempotency-Key'));
+  if (!key.success) return badRequest(res, key.error.issues);
+  const body = sendBody.safeParse(req.body);
+  if (!body.success) return badRequest(res, body.error.issues);
+
+  const { restaurant, table } = req;
+  if (!isOpenNow(restaurant)) return res.status(403).json({ error: 'The restaurant is closed right now', code: 'CLOSED' });
+  if (restaurant.busyMode) {
+    return res.status(503).json({ error: 'The kitchen is very busy right now. Please ask a member of staff to order.', code: 'BUSY' });
+  }
+  const session = await findOpenSession(table);
+  if (!session) return notOpen(res);
+  const me = await playerFor(req, session);
+  if (!me) return res.status(409).json({ error: 'Join the table first', code: 'JOIN_FIRST' });
+
+  // A retry of a send that already went through: return that order, change nothing
+  const existing = await Order.findOne({ restaurantId: session.restaurantId, idempotencyKey: key.data });
+  if (existing) return res.json(publicOrder(existing));
+
+  // Take the lines out of the cart in ONE atomic step and keep what we took.
+  // A second Send at the same moment finds them gone (fix 1).
+  const before = await TableSession.findOneAndUpdate(
+    { _id: session._id, status: 'open' },
+    { $pull: { cart: { _id: { $in: body.data.lineIds } } } },
+    { new: false }
+  );
+  if (!before) return notOpen(res);
+  const wanted = new Set(body.data.lineIds);
+  const claimed = before.cart.filter((l) => wanted.has(String(l._id))).map((l) => l.toObject());
+  if (!claimed.length) {
+    return res.status(409).json({ error: 'Someone at your table already sent these', code: 'ALREADY_SENT' });
+  }
+
+  try {
+    const { order, duplicate } = await createOrder({
+      restaurantId: session.restaurantId,
+      session,
+      lines: claimed.map(toOrderLine),
+      idempotencyKey: key.data,
+      expectedTotalMinor: body.data.expectedTotalMinor,
+      deviceId: deviceId(req, res),
+    });
+    if (!duplicate) emitOrder(order);
+    emitTableChanged(session);
+    res.status(duplicate ? 200 : 201).json(publicOrder(order));
+  } catch (err) {
+    // Nothing was ordered: put the lines back exactly as they were (fix 2)
+    await TableSession.updateOne({ _id: session._id, status: 'open' }, { $push: { cart: { $each: claimed } } });
+    emitTableChanged(session);
+    throw err;
+  }
+});
+
+const paidBody = z.object({ paid: z.boolean() });
+
+// "I've paid my share": an honour-system mark the table and the waiter can see
+guestRouter.post('/:qrToken/paid', loadTable, async (req, res) => {
+  const body = paidBody.safeParse(req.body ?? {});
+  if (!body.success) return badRequest(res, body.error.issues);
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+  const me = await playerFor(req, session);
+  if (!me) return res.status(409).json({ error: 'Join the table first', code: 'JOIN_FIRST' });
+  me.paidAt = body.data.paid ? new Date() : undefined;
+  await me.save();
+  emitTableChanged(session);
+  res.json(publicPlayer(me));
 });

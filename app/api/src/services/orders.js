@@ -69,6 +69,9 @@ export async function priceOrder(restaurantId, lines) {
       unitPriceMinor,
       qty: line.qty,
       notes: line.notes ?? '',
+      playerId: line.playerId,
+      shared: Boolean(line.shared),
+      sharedWith: line.sharedWith ?? [],
     };
   });
 
@@ -132,8 +135,8 @@ export function publicOrder(o) {
   return {
     id: o._id,
     tableNumber: o.tableNumber,
-    items: o.items.map(({ name, variantName, modifiers, unitPriceMinor, qty, notes }) => ({
-      name, variantName, modifiers, unitPriceMinor, qty, notes,
+    items: o.items.map(({ name, variantName, modifiers, unitPriceMinor, qty, notes, playerId, shared, sharedWith }) => ({
+      name, variantName, modifiers, unitPriceMinor, qty, notes, playerId, shared, sharedWith,
     })),
     totalMinor: o.totalMinor,
     status: o.status,
