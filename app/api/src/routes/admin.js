@@ -495,3 +495,19 @@ adminRouter.get('/audit', async (req, res) => {
   const entries = await AuditLog.find(filter).sort({ createdAt: -1 }).limit(q.data.limit).lean();
   res.json(entries.map((e) => ({ id: e._id, at: e.createdAt, staffName: e.staffName, action: e.action, summary: e.summary })));
 });
+
+/* ------------------------------ Table games switch ------------------------------ */
+
+const gamesBody = z.object({ enabled: z.boolean() });
+
+adminRouter.get('/games', requireStaff({ roles: ['owner', 'manager'] }), async (req, res) => {
+  const r = await Restaurant.findById(req.staff.restaurantId, 'games').lean();
+  res.json({ enabled: r?.games?.enabled !== false });
+});
+
+adminRouter.put('/games', requireStaff({ roles: ['owner', 'manager'] }), async (req, res) => {
+  const body = gamesBody.safeParse(req.body ?? {});
+  if (!body.success) return badRequest(res, body.error.issues);
+  await Restaurant.updateOne({ _id: req.staff.restaurantId }, { $set: { 'games.enabled': body.data.enabled } });
+  res.json({ enabled: body.data.enabled });
+});

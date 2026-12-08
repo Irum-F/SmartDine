@@ -8,6 +8,9 @@ import BillPanel from '../../../components/guest/BillPanel.js';
 import JoinSheet from '../../../components/guest/JoinSheet.js';
 import MeSheet from '../../../components/guest/MeSheet.js';
 import TableCartSheet from '../../../components/guest/TableCartSheet.js';
+import GamesPanel from '../../../components/guest/GamesPanel.js';
+import GameSheet from '../../../components/guest/GameSheet.js';
+import RecapCard from '../../../components/guest/RecapCard.js';
 import { api, ApiError } from '../../../lib/api.js';
 import { priceCart } from '../../../lib/cart.js';
 import { formatMoney } from '../../../lib/money.js';
@@ -59,6 +62,10 @@ export default function GuestApp({ qrToken }) {
   const [closedInfo, setClosedInfo] = useState(null);
   const [priceChange, setPriceChange] = useState(null);
   const [cooldown, setCooldown] = useState({});
+  const [gameId, setGameId] = useState(null); // the game open on this phone
+  const [gamePing, setGamePing] = useState(0); // goes up when someone answers, so the open game refreshes
+  const [starting, setStarting] = useState(false);
+  const [recap, setRecap] = useState(null);
   const tableRef = useRef(null);
   tableRef.current = table;
 
@@ -131,6 +138,11 @@ export default function GuestApp({ qrToken }) {
       loadTableState(); // the split changes with every order
     });
     socket.on('table:update', loadTableState);
+      socket.on('game:started', ({ gameId: id }) => {
+      loadTableState();
+      if (tableRef.current?.me) setGameId(String(id)); // opens on every joined phone
+    });
+    socket.on('game:answered', () => setGamePing((n) => n + 1));
     socket.on('menu:availability', ({ id, available }) =>
       setData((d) => d && { ...d, menu: d.menu.map((i) => (i.id === id ? { ...i, available } : i)) })
     );
@@ -141,6 +153,11 @@ export default function GuestApp({ qrToken }) {
         setClosedInfo(null);
         return refresh();
       }
+      const last = tableRef.current; // the table as it was just before it closed
+      if (last?.me && last?.sessionId) {
+        api(`/t/${qrToken}/recap/${last.sessionId}`).then(setRecap).catch(() => {});
+      }
+      setGameId(null);
       const billMinor = s.billMinor ?? 0;
       const optedIn = Boolean(tableRef.current?.me?.whatsapp?.on);
       setClosedInfo({ billMinor, paymentMethod: s.paymentMethod, copy: optedIn && billMinor > 0 && s.reason === 'staff' });
@@ -323,6 +340,24 @@ export default function GuestApp({ qrToken }) {
     }
   }
 
+  async function startGame(type) {
+    setStarting(true);
+    try {
+      const game = await api(`/t/${qrToken}/games`, { method: 'POST', body: { type } });
+      setGameId(game.id);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'GAME_RUNNING') {
+        if (err.details?.gameId) setGameId(String(err.details.gameId));
+        setNotice({ tone: 'ok', text: 'Someone just started a game. Jump in!' });
+      } else {
+        setNotice({ tone: 'error', text: reason(err) });
+      }
+    } finally {
+      setStarting(false);
+      loadTableState();
+    }
+  }
+
   async function markPaid(paid) {
     try {
       await api(`/t/${qrToken}/paid`, { method: 'POST', body: { paid } });
@@ -439,6 +474,17 @@ export default function GuestApp({ qrToken }) {
         </section>
       )}
 
+      {open && (
+        <GamesPanel
+          games={table.games}
+          joined={Boolean(me)}
+          busy={starting}
+          onStart={startGame}
+          onOpen={setGameId}
+          onJoin={() => setJoinOpen(true)}
+        />
+      )}
+
       {open && <BillPanel bill={table.bill} players={players} meId={me?.id} money={money} onPaid={markPaid} />}
       {me?.whatsapp?.on && (table?.bill?.totalMinor ?? 0) > 0 && (
         <p className="hint">You'll get a copy of the bill, with your share, on WhatsApp when the table closes.</p>
@@ -519,6 +565,21 @@ export default function GuestApp({ qrToken }) {
       )}
 
       {meOpen && me && <MeSheet me={me} avatars={table.avatars} onSave={saveMe} onClose={() => setMeOpen(false)} />}
+
+          {gameId && open && (
+        <GameSheet
+          qrToken={qrToken}
+          gameId={gameId}
+          meId={me?.id}
+          ping={gamePing}
+          onClose={() => {
+            setGameId(null);
+            loadTableState();
+          }}
+        />
+      )}
+
+      {recap && <RecapCard recap={recap} onClose={() => setRecap(null)} />}
 
       {priceChange !== null && (
         <Sheet

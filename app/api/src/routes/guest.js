@@ -13,10 +13,16 @@ import { createOrder, publicOrder, priceOrder } from '../services/orders.js';
 import { objectId, idempotencyKey, orderBody, badRequest } from '../lib/validation.js';
 import { randomUUID } from 'node:crypto';
 import { publicMenuItem, sortMenu } from '../services/menu.js';
-import { emitOrder, emitRequest, emitTableChanged } from '../realtime/events.js';
+import { emitOrder, emitRequest, emitTableChanged, emitGameAnswered, emitGameStarted } from '../realtime/events.js';
 import { Player } from '../models/player.js';
 import { splitBill } from '../services/split.js';
 import { AVATARS, randomPlayerName, randomTableName } from '../services/tableNames.js';
+import { Game } from '../models/game.js';
+import { availability, buildRounds } from '../services/games/build.js';
+import { GAME_TYPES } from '../services/games/content.js';
+import { ANSWER_MS, COUNTDOWN_MS, gameEndsAt, gameView, phaseAt } from '../services/games/engine.js';
+import { buildRecap } from '../services/games/recap.js';
+import { gamesState } from '../services/games/state.js';
 
 const DEVICE_COOKIE = 'sd_device';
 
@@ -241,6 +247,8 @@ guestRouter.get('/:qrToken/table', loadTable, async (req, res) => {
   ]);
   res.json({
     open: true,
+    sessionId: session._id,
+    games: await gamesState({ restaurant: req.restaurant, session, players, orders }),
     tableName: session.tableName,
     me: me ? { ...publicPlayer(me), whatsapp: { on: me.notifyConsent, phone: me.phone ?? '' } } : null,
     suggestedName: me ? null : randomPlayerName(),
@@ -481,4 +489,146 @@ guestRouter.post('/:qrToken/paid', loadTable, async (req, res) => {
   await me.save();
   emitTableChanged(session);
   res.json(publicPlayer(me));
+});
+
+/* ------------------------------ Table games and the recap card ------------------------------ */
+
+const MAX_GAMES_PER_VISIT = 20;
+
+async function gameInputs(session) {
+  const [players, orders, menu] = await Promise.all([
+    Player.find({ sessionId: session._id }).sort({ createdAt: 1 }).lean(),
+    Order.find({ sessionId: session._id }).lean(),
+    MenuItem.find({ restaurantId: session.restaurantId, available: true }).lean(),
+  ]);
+  return { players, orders, menu };
+}
+
+const startBody = z.object({ type: z.enum(Object.keys(GAME_TYPES)) });
+
+guestRouter.post('/:qrToken/games', loadTable, async (req, res) => {
+  const body = startBody.safeParse(req.body ?? {});
+  if (!body.success) return badRequest(res, body.error.issues);
+  const settings = await Restaurant.findById(req.restaurant._id, 'games').lean();
+  if (settings?.games?.enabled === false) {
+    return res.status(403).json({ error: 'Games are switched off at this restaurant', code: 'GAMES_OFF' });
+  }
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+  const me = await playerFor(req, session);
+  if (!me) return res.status(409).json({ error: 'Join the table first', code: 'JOIN_FIRST' });
+
+  const inputs = await gameInputs(session);
+  if (!inputs.orders.some((o) => o.status !== 'cancelled')) {
+    return res.status(403).json({ error: "Games unlock after your table's first order", code: 'GAMES_LOCKED' });
+  }
+  const check = availability(inputs)[body.data.type];
+  if (!check.ok) return res.status(409).json({ error: check.reason, code: 'GAME_UNAVAILABLE' });
+  if ((await Game.countDocuments({ sessionId: session._id })) >= MAX_GAMES_PER_VISIT) {
+    return res.status(429).json({ error: "That's a lot of games! Enjoy your meal.", code: 'GAME_LIMIT' });
+  }
+
+  const rounds = buildRounds(body.data.type, { ...inputs, restaurant: req.restaurant });
+  const now = new Date();
+  const startsAt = new Date(now.getTime() + COUNTDOWN_MS);
+  const endsAt = gameEndsAt(startsAt, rounds.length);
+
+  // Claim the table for this game in one atomic step: if two people tap Start together, only one game is created
+  const claimed = await TableSession.findOneAndUpdate(
+    { _id: session._id, status: 'open', $or: [{ gameLockUntil: null }, { gameLockUntil: { $lte: now } }] },
+    { gameLockUntil: endsAt },
+    { new: true }
+  );
+  if (!claimed) {
+    const running = await Game.findOne({ sessionId: session._id, endsAt: { $gt: now } }, '_id').lean();
+    return res
+      .status(409)
+      .json({ error: 'A game is already running at your table', code: 'GAME_RUNNING', details: { gameId: running?._id ?? null } });
+  }
+
+  let game;
+  try {
+    game = await Game.create({
+      restaurantId: session.restaurantId,
+      sessionId: session._id,
+      type: body.data.type,
+      startedBy: me._id,
+      startsAt,
+      endsAt,
+      rounds,
+    });
+  } catch (err) {
+    await TableSession.updateOne({ _id: session._id }, { $unset: { gameLockUntil: '' } }); // free the table again
+    throw err;
+  }
+  emitGameStarted(game);
+  res.status(201).json(gameView(game.toObject(), { meId: me._id, players: inputs.players }));
+});
+
+guestRouter.get('/:qrToken/games/:gameId', loadTable, async (req, res) => {
+  const id = objectId.safeParse(req.params.gameId);
+  if (!id.success) return badRequest(res, id.error.issues);
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+
+  const [game, me, players] = await Promise.all([
+    Game.findOne({ _id: id.data, sessionId: session._id }).lean(),
+    playerFor(req, session),
+    Player.find({ sessionId: session._id }).sort({ createdAt: 1 }).lean(),
+  ]);
+  if (!game) return res.status(404).json({ error: 'Game not found', code: 'NOT_FOUND' });
+  res.json(gameView(game, { meId: me?._id ?? null, players }));
+});
+
+const answerBody = z.object({ round: z.number().int().min(0).max(9), choice: z.string().min(1).max(40) });
+
+guestRouter.post('/:qrToken/games/:gameId/answer', loadTable, async (req, res) => {
+  const id = objectId.safeParse(req.params.gameId);
+  if (!id.success) return badRequest(res, id.error.issues);
+  const body = answerBody.safeParse(req.body ?? {});
+  if (!body.success) return badRequest(res, body.error.issues);
+  const session = await findOpenSession(req.table);
+  if (!session) return notOpen(res);
+  const me = await playerFor(req, session);
+  if (!me) return res.status(409).json({ error: 'Join the table first', code: 'JOIN_FIRST' });
+  const game = await Game.findOne({ _id: id.data, sessionId: session._id }).lean();
+  if (!game) return res.status(404).json({ error: 'Game not found', code: 'NOT_FOUND' });
+
+  const { round, choice } = body.data;
+  const p = phaseAt(game.startsAt, game.rounds.length);
+  if (p.index !== round || !['answer', 'locked'].includes(p.phase)) {
+    return res.status(409).json({ error: 'Too late for that round', code: 'TOO_LATE' });
+  }
+  const r = game.rounds[round];
+  if (!r.options.some((o) => o.key === choice)) return badRequest(res, [{ message: "That isn't one of the options" }]);
+  if (r.ownerId && String(r.ownerId) === String(me._id)) {
+    return res.status(409).json({ error: "You ordered this one, so you can't guess it", code: 'OWN_DISH' });
+  }
+
+  // Saved only if this player hasn't answered this round yet, checked in the same database step
+  const saved = await Game.updateOne(
+    { _id: game._id, answers: { $not: { $elemMatch: { playerId: me._id, round } } } },
+    { $push: { answers: { playerId: me._id, round, choice, ms: Math.min(p.inRound, ANSWER_MS) } } }
+  );
+  if (!saved.modifiedCount) {
+    return res.status(409).json({ error: 'You already answered this round', code: 'ALREADY_ANSWERED' });
+  }
+  emitGameAnswered(game);
+  res.json({ round, choice });
+});
+
+// The recap card, only for phones that joined that table, for 3 hours after it closed
+guestRouter.get('/:qrToken/recap/:sessionId', loadTable, async (req, res) => {
+  const id = objectId.safeParse(req.params.sessionId);
+  if (!id.success) return badRequest(res, id.error.issues);
+  const session = await TableSession.findOne({
+    _id: id.data,
+    tableId: req.table._id,
+    status: 'closed',
+    closedAt: { $gt: new Date(Date.now() - 3 * 60 * 60 * 1000) },
+  }).lean();
+  const device = req.cookies?.[DEVICE_COOKIE];
+  const wasThere = session && device ? await Player.exists({ sessionId: session._id, deviceId: device }) : null;
+  if (!wasThere) return res.status(404).json({ error: 'Recap not found', code: 'NOT_FOUND' });
+  res.json(await buildRecap({ restaurant: req.restaurant, session }));
 });

@@ -87,3 +87,13 @@ export function emitTableChanged(session) {
     tableNumber: session.tableNumber,
   });
 }
+
+// A game started at a table: every phone there opens it
+export function emitGameStarted(game) {
+  send([rooms.session(game.sessionId)], 'game:started', { gameId: game._id, type: game.type });
+}
+
+// Someone answered: phones refresh the "answered" count
+export function emitGameAnswered(game) {
+  send([rooms.session(game.sessionId)], 'game:answered', { gameId: game._id });
+}
