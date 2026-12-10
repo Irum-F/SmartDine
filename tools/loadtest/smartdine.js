@@ -131,6 +131,15 @@ export function dinner() {
   const refreshTable = () => api('GET', `/t/${token}/table`, undefined, 'table');
   let gameId = null;
   let lastGameFetch = 0;
+  let tableStale = false; // live events mark the table stale; it reloads at most twice a second, like the guest app
+  // Logs an error and keeps this phone going, instead of the error silently ending its whole visit
+  const safe = (label, fn) => (...args) => {
+    try {
+      fn(...args);
+    } catch (e) {
+      console.error(`table ${tableNo} seat ${seat + 1} ${label}: ${e}`);
+    }
+  };
 
   function join() {
     const r = api('POST', `/t/${token}/join`, { name: `Guest ${seat + 1}`, avatar: firstLook.avatars[seat] }, 'join');
@@ -141,7 +150,9 @@ export function dinner() {
     for (let n = 0; n < randomIntBetween(1, 2); n++) {
       const d = dishes[randomIntBetween(0, dishes.length - 1)];
       const r = api('POST', `/t/${token}/cart`, { menuItemId: d.id, qty: 1 }, 'cart');
-      check(r, { 'added to the cart': (x) => x.status === 201 });
+      if (!check(r, { 'added to the cart': (x) => x.status === 201 })) {
+        console.warn(`table ${tableNo}: add to cart got HTTP ${r.status} ${codeOf(r)}`);
+      }
     }
   }
 
@@ -154,8 +165,8 @@ export function dinner() {
     state.cart.forEach((l) => { expected += (priceOf[l.menuItemId] || 0) * l.qty; });
     const key = uuidv4();
     let r = api('POST', `/t/${token}/cart/send`, { lineIds, expectedTotalMinor: expected }, 'send', { 'Idempotency-Key': key });
-    if (r.status === 409 && codeOf(r) === 'PRICE_CHANGED') {
-      r = api('POST', `/t/${token}/cart/send`, { lineIds, expectedTotalMinor: json(r).details.totalMinor }, 'send', { 'Idempotency-Key': key });
+    if (r.status === 409 && codeOf(r) === 'PRICE_CHANGED' && json(r).details) {
+    r = api('POST', `/t/${token}/cart/send`, { lineIds, expectedTotalMinor: json(r).details.totalMinor }, 'send', { 'Idempotency-Key': key });
     }
     if (r.status === 201) ordersSent.add(1);
     else if (codeOf(r) === 'ALREADY_SENT') doubleSendsBlocked.add(1);
@@ -197,21 +208,21 @@ export function dinner() {
     const offset = view.serverNow - Date.now();
     for (let i = 0; i < view.timing.rounds; i++) {
       const answerAt = view.timing.startsAt + i * view.timing.roundMs + randomIntBetween(1000, 9000); // people think, then tap
-      socket.setTimeout(() => answerRound(id, i), Math.max(0, answerAt - (Date.now() + offset)));
+      socket.setTimeout(safe('answer', () => answerRound(id, i)), Math.max(0, answerAt - (Date.now() + offset)));
     }
     const endsAt = view.timing.startsAt + view.timing.rounds * view.timing.roundMs;
-    socket.setTimeout(() => api('GET', `/t/${token}/games/${id}`, undefined, 'game'), Math.max(0, endsAt + 1500 - (Date.now() + offset)));
-  }
+    socket.setTimeout(safe('final-scores', () => api('GET', `/t/${token}/games/${id}`, undefined, 'game')), Math.max(0, endsAt + 1500 - (Date.now() + offset)));
+}
 
   // Does what the real guest app does for each live event
   function onEvent(socket, event, data) {
     if (event === 'order:update') {
       if (data && data.updatedAt) eventDelay.add(Date.now() - Date.parse(data.updatedAt));
-      refreshTable();
+      tableStale = true;
     } else if (event === 'table:update') {
-      refreshTable();
+      tableStale = true;
     } else if (event === 'game:started') {
-      refreshTable();
+      tableStale = true;
       playGame(socket, String(data.gameId));
     } else if (event === 'game:answered' && gameId && Date.now() - lastGameFetch > 1000) {
       lastGameFetch = Date.now();
@@ -228,7 +239,7 @@ export function dinner() {
 
   // Socket.IO over a raw WebSocket: "0" open → "40{auth}" connect → "2"/"3" ping/pong → "42[event,data]" events
   const res = ws.connect(`${WS_BASE}/socket.io/?EIO=4&transport=websocket`, { headers: { Origin: BASE }, tags: { name: 'socket' } }, (socket) => {
-    socket.on('message', (msg) => {
+    socket.on('message', safe('message', (msg) => {
       if (msg[0] === '0') return socket.send('40' + JSON.stringify({ qrToken: token }));
       if (msg === '2') return socket.send('3');
       if (msg.indexOf('40') === 0) return wsConnected.add(1);
@@ -241,20 +252,25 @@ export function dinner() {
         const packet = JSON.parse(msg.slice(2));
         onEvent(socket, packet[0], packet[1]);
       }
-    });
+    }));
     socket.on('error', (e) => {
       wsErrors.add(1);
       console.warn(`table ${tableNo}: socket error: ${e.error()}`);
     });
 
-    socket.setTimeout(join, at(randomIntBetween(1, 3)));
-    socket.setTimeout(addDishes, at(randomIntBetween(4, 8)));
-    if (seat < 2) socket.setTimeout(sendCart, at(25));
-    if (seat === 0 || seat === 2) socket.setTimeout(startGame, at(31));
-    socket.setTimeout(() => {
+    socket.setInterval(safe('refresh', () => {
+      if (!tableStale) return;
+      tableStale = false;
+      refreshTable();
+    }), 500);
+    socket.setTimeout(safe('join', join), at(randomIntBetween(1, 3)));
+    socket.setTimeout(safe('add', addDishes), at(randomIntBetween(4, 8)));
+    if (seat < 2) socket.setTimeout(safe('send', sendCart), at(25));
+    if (seat === 0 || seat === 2) socket.setTimeout(safe('start-game', startGame), at(31));
+    socket.setTimeout(safe('finish', () => {
       if (seat === 0) checkOrders();
       socket.close();
-    }, at(VISIT_SECONDS));
+    }), at(VISIT_SECONDS));
   });
   check(res, { 'socket connected': (r) => r && r.status === 101 });
 }

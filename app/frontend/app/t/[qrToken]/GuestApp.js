@@ -95,6 +95,15 @@ export default function GuestApp({ qrToken }) {
       // the next event or the 30-second poll tries again
     }
   }, [qrToken]);
+  // Several live events in a row (four people adding dishes) become one reload, not one each
+  const tableTimer = useRef(null);
+  const scheduleTableLoad = useCallback(() => {
+    if (tableTimer.current) return;
+    tableTimer.current = setTimeout(() => {
+      tableTimer.current = null;
+      loadTableState();
+    }, 400);
+  }, [loadTableState]);
 
   // Snapshot of the menu, this table's orders and the lobby: on load, on every reconnect, and every 30 s
   const refresh = useCallback(async () => {
@@ -135,11 +144,11 @@ export default function GuestApp({ qrToken }) {
     });
     socket.on('order:update', (o) => {
       upsertOrder(o);
-      loadTableState(); // the split changes with every order
+      scheduleTableLoad(); // the split changes with every order
     });
-    socket.on('table:update', loadTableState);
+    socket.on('table:update', scheduleTableLoad);
       socket.on('game:started', ({ gameId: id }) => {
-      loadTableState();
+      scheduleTableLoad();
       if (tableRef.current?.me) setGameId(String(id)); // opens on every joined phone
     });
     socket.on('game:answered', () => setGamePing((n) => n + 1));
@@ -174,9 +183,10 @@ export default function GuestApp({ qrToken }) {
     return () => {
       clearInterval(poll);
       clearTimeout(retry);
+      clearTimeout(tableTimer.current);
       socket.disconnect();
     };
-  }, [qrToken, refresh, upsertOrder, loadTableState]);
+  }, [qrToken, refresh, upsertOrder, loadTableState, scheduleTableLoad]);
 
   // Cart prices always come from the latest menu, never from what was saved in the cart
   const cartPriced = useMemo(
