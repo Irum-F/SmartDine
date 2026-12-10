@@ -105,6 +105,14 @@ export default function GuestApp({ qrToken }) {
     }, 400);
   }, [loadTableState]);
 
+  // Each table:update carries the table's shared state. This phone keeps its own private "me" details.
+  const applySnapshot = useCallback((snap) => {
+    setTable((prev) => {
+      const mine = prev?.me ? snap.players.find((p) => p.id === prev.me.id) : null;
+      return { ...snap, me: mine ? { ...prev.me, ...mine } : null, suggestedName: prev?.suggestedName ?? null };
+    });
+  }, []);
+
   // Snapshot of the menu, this table's orders and the lobby: on load, on every reconnect, and every 30 s
   const refresh = useCallback(async () => {
     try {
@@ -144,11 +152,10 @@ export default function GuestApp({ qrToken }) {
     });
     socket.on('order:update', (o) => {
       upsertOrder(o);
-      scheduleTableLoad(); // the split changes with every order
+      if (o.status === 'cancelled') scheduleTableLoad(); // a cancellation changes the bill; new orders come with table:update
     });
-    socket.on('table:update', scheduleTableLoad);
-      socket.on('game:started', ({ gameId: id }) => {
-      scheduleTableLoad();
+    socket.on('table:update', (t) => (t?.snapshot ? applySnapshot(t.snapshot) : scheduleTableLoad()));
+    socket.on('game:started', ({ id }) => {
       if (tableRef.current?.me) setGameId(String(id)); // opens on every joined phone
     });
     socket.on('game:answered', () => setGamePing((n) => n + 1));
@@ -186,7 +193,8 @@ export default function GuestApp({ qrToken }) {
       clearTimeout(tableTimer.current);
       socket.disconnect();
     };
-  }, [qrToken, refresh, upsertOrder, loadTableState, scheduleTableLoad]);
+  }, 
+  [qrToken, refresh, upsertOrder, loadTableState, scheduleTableLoad, applySnapshot]);
 
   // Cart prices always come from the latest menu, never from what was saved in the cart
   const cartPriced = useMemo(
@@ -243,7 +251,6 @@ export default function GuestApp({ qrToken }) {
     try {
       await api(`/t/${qrToken}/cart`, { method: 'POST', body: { ...line, notes: line.notes || undefined } });
       setNotice({ tone: 'ok', text: 'Added to the table cart.' });
-      loadTableState();
     } catch (err) {
       setNotice({ tone: 'error', text: reason(err) });
     }
@@ -281,13 +288,11 @@ export default function GuestApp({ qrToken }) {
       throw new Error(reason(err));
     }
     setMeOpen(false);
-    loadTableState();
   }
 
   async function rerollName() {
     try {
       await api(`/t/${qrToken}/table-name`, { method: 'POST' });
-      loadTableState();
     } catch (err) {
       setNotice({ tone: 'error', text: reason(err) });
     }
@@ -296,7 +301,6 @@ export default function GuestApp({ qrToken }) {
   async function changeQty(line, qty) {
     try {
       await api(`/t/${qrToken}/cart/${line.id}`, { method: 'PATCH', body: { qty } });
-      loadTableState();
     } catch (err) {
       setNotice({ tone: 'error', text: reason(err) });
       loadTableState();
@@ -323,7 +327,6 @@ export default function GuestApp({ qrToken }) {
       setPriceChange(null);
       setMine((m) => [...new Set([...m, order.id])]);
       upsertOrder(order);
-      loadTableState();
       setNotice({ tone: 'ok', text: 'The table order is with the kitchen.' });
     } catch (err) {
       const outcomeUnknown = !(err instanceof ApiError) || (err.status >= 500 && err.code !== 'BUSY');
@@ -364,14 +367,12 @@ export default function GuestApp({ qrToken }) {
       }
     } finally {
       setStarting(false);
-      loadTableState();
     }
   }
 
   async function markPaid(paid) {
     try {
       await api(`/t/${qrToken}/paid`, { method: 'POST', body: { paid } });
-      loadTableState();
     } catch (err) {
       setNotice({ tone: 'error', text: reason(err) });
     }

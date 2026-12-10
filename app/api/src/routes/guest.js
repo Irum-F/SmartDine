@@ -23,6 +23,7 @@ import { GAME_TYPES } from '../services/games/content.js';
 import { ANSWER_MS, COUNTDOWN_MS, gameEndsAt, gameView, phaseAt } from '../services/games/engine.js';
 import { buildRecap } from '../services/games/recap.js';
 import { gamesState } from '../services/games/state.js';
+import { publicLine, publicPlayer, TABLE_LIMIT, tableSnapshot } from '../services/tableSnapshot.js';
 
 const DEVICE_COOKIE = 'sd_device';
 
@@ -197,7 +198,6 @@ guestRouter.post('/:qrToken/requests', loadTable, async (req, res) => {
 
 /* ------------------------------ The table: players, shared cart, split bill ------------------------------ */
 
-const TABLE_LIMIT = 12; // fix 10
 const MAX_CART_LINES = 60;
 
 const notOpen = (res) =>
@@ -207,19 +207,6 @@ async function playerFor(req, session) {
   const device = req.cookies?.[DEVICE_COOKIE];
   return device ? Player.findOne({ sessionId: session._id, deviceId: device }) : null;
 }
-
-const publicPlayer = (p) => ({ id: p._id, name: p.name, avatar: p.avatar, paid: Boolean(p.paidAt) });
-const publicLine = (l) => ({
-  id: l._id,
-  playerId: l.playerId,
-  menuItemId: l.menuItemId,
-  variantName: l.variantName,
-  modifiers: l.modifiers,
-  qty: l.qty,
-  notes: l.notes,
-  shared: l.shared,
-  sharedWith: l.sharedWith,
-});
 
 // Lines read back from MongoDB hold ObjectIds; the pricing code expects plain strings (fix 6)
 const toOrderLine = (l) => ({
@@ -233,29 +220,22 @@ const toOrderLine = (l) => ({
   sharedWith: l.sharedWith ?? [],
 });
 
-// Everything a phone at the table needs in one snapshot
+// Everything a phone at the table needs, plus who "me" is. Phones call this when they open the page
+// and after joining; after that, updates arrive with table:update.
 guestRouter.get('/:qrToken/table', loadTable, async (req, res) => {
   deviceId(req, res); // give this phone its id now, so it can join
   const session = await findOpenSession(req.table);
   if (!session) return res.json({ open: false });
 
-  const [players, me, orders] = await Promise.all([
-    Player.find({ sessionId: session._id }).sort({ createdAt: 1 }),
-    playerFor(req, session),
-    Order.find({ sessionId: session._id }).lean(),
-  ]);
+  const built = await tableSnapshot({ session: session.toObject ? session.toObject() : session, restaurant: req.restaurant });
+  if (!built) return res.json({ open: false });
+
+  const device = req.cookies?.[DEVICE_COOKIE];
+  const me = device ? built.players.find((p) => p.deviceId === device) : null; // already loaded, no extra query
   res.json({
-    open: true,
-    sessionId: session._id,
-    games: await gamesState({ restaurant: req.restaurant, session, players, orders }),
-    tableName: session.tableName,
-    me: me ? { ...publicPlayer(me), whatsapp: { on: me.notifyConsent, phone: me.phone ?? '' } } : null,
+    ...built.snapshot,
+    me: me ? { ...publicPlayer(me), whatsapp: { on: Boolean(me.notifyConsent), phone: me.phone ?? '' } } : null,
     suggestedName: me ? null : randomPlayerName(),
-    avatars: AVATARS,
-    limit: TABLE_LIMIT,
-    players: players.map(publicPlayer),
-    cart: session.cart.map(publicLine),
-    bill: splitBill({ orders, players: players.map((p) => ({ id: String(p._id) })) }),
   });
 });
 
@@ -561,6 +541,7 @@ guestRouter.post('/:qrToken/games', loadTable, async (req, res) => {
     throw err;
   }
   emitGameStarted(game);
+  emitTableChanged(session); // the table's games panel shows the running game
   res.status(201).json(gameView(game.toObject(), { meId: me._id, players: inputs.players }));
 });
 

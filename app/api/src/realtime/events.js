@@ -1,4 +1,5 @@
 import { publicOrder } from '../services/orders.js';
+import { tableSnapshot } from '../services/tableSnapshot.js';
 
 let io = null;
 export const setIo = (instance) => { io = instance; };
@@ -80,12 +81,30 @@ export function emitConfigChanged(restaurantId) {
   send([rooms.menu(restaurantId), rooms.kitchen(restaurantId), rooms.floor(restaurantId)], 'config:changed', {});
 }
 
-// Someone joined, renamed, changed the cart or marked themselves paid: the table's phones and the floor refresh
+// Changes that arrive within 300 ms of each other (four people adding dishes) become one update.
+// The table's state is built once here and sent to every phone at the table, so phones don't each reload it.
+const TABLE_UPDATE_DELAY_MS = 300;
+const pendingTables = new Map(); // sessionId → timer
+
 export function emitTableChanged(session) {
-  send([rooms.session(session._id), rooms.floor(session.restaurantId)], 'table:update', {
-    sessionId: session._id,
-    tableNumber: session.tableNumber,
-  });
+  if (process.env.NODE_ENV === 'test') return; // no sockets in tests, and no timers left running after them
+  const key = String(session._id);
+  if (pendingTables.has(key)) return;
+  const { restaurantId, tableNumber } = session;
+
+  pendingTables.set(
+    key,
+    setTimeout(async () => {
+      pendingTables.delete(key);
+      try {
+        const built = await tableSnapshot({ sessionId: key });
+        send([rooms.session(key)], 'table:update', { sessionId: key, tableNumber, snapshot: built?.snapshot ?? null });
+        send([rooms.floor(restaurantId)], 'table:update', { sessionId: key, tableNumber });
+      } catch (err) {
+        console.error('table:update failed', err.message);
+      }
+    }, TABLE_UPDATE_DELAY_MS)
+  );
 }
 
 // A game started at a table: every phone there opens it
