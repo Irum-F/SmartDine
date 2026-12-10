@@ -20,19 +20,31 @@ NETWORK=$(aws ecs describe-services --cluster $CLUSTER --services $SERVICE --que
 CONTAINER=$(aws ecs describe-task-definition --task-definition $TASKDEF --query 'taskDefinition.containerDefinitions[0].name' --output text)
 LOG_GROUP=$(aws ecs describe-task-definition --task-definition $TASKDEF \
   --query 'taskDefinition.containerDefinitions[0].logConfiguration.options."awslogs-group"' --output text)
+LOG_PREFIX=$(aws ecs describe-task-definition --task-definition $TASKDEF \
+  --query 'taskDefinition.containerDefinitions[0].logConfiguration.options."awslogs-stream-prefix"' --output text)
 
 OVERRIDES=$(printf '{"containerOverrides":[{"name":"%s","command":["node","src/tools/loadtest.js","%s"],"environment":[{"name":"RUN_ID","value":"%s"},{"name":"TABLES","value":"%s"},{"name":"SOURCE_SLUG","value":"%s"}]}]}' \
   "$CONTAINER" "$MODE" "$RUN_ID" "$TABLES" "$SOURCE_SLUG")
 
+echo "Image: $(aws ecs describe-task-definition --task-definition $TASKDEF --query 'taskDefinition.containerDefinitions[0].image' --output text)"
 TASK=$(aws ecs run-task --cluster $CLUSTER --task-definition $TASKDEF --launch-type FARGATE \
-  --network-configuration "$NETWORK" --overrides "$OVERRIDES" --query 'tasks[0].taskArn' --output text)
+  --started-by smartdine-loadtest --network-configuration "$NETWORK" --overrides "$OVERRIDES" \
+  --query 'tasks[0].taskArn' --output text)
 echo "Running '$MODE' in AWS. This takes about 1–2 minutes…"
 aws ecs wait tasks-stopped --cluster $CLUSTER --tasks $TASK
-EXIT_CODE=$(aws ecs describe-tasks --cluster $CLUSTER --tasks $TASK --query 'tasks[0].containers[0].exitCode' --output text)
 
-aws logs tail $LOG_GROUP --since 10m --format short | grep '"loadtest":true' || true
+EXIT_CODE=$(aws ecs describe-tasks --cluster $CLUSTER --tasks $TASK --query 'tasks[0].containers[0].exitCode' --output text)
+STOPPED_REASON=$(aws ecs describe-tasks --cluster $CLUSTER --tasks $TASK --query 'tasks[0].stoppedReason' --output text)
+
+sleep 5 # CloudWatch can take a few seconds to receive the last lines
+echo "──────── output of the $MODE task ────────"
+aws logs get-log-events --log-group-name $LOG_GROUP --log-stream-name "$LOG_PREFIX/$CONTAINER/${TASK##*/}" \
+  --start-from-head --query 'events[].message' --output text | tr '\t' '\n' || echo "(no log lines found)"
+echo "──────────────────────────────────────────"
+echo "ECS stopped reason: $STOPPED_REASON"
+
 if [[ $EXIT_CODE != 0 ]]; then
-  echo "❌ '$MODE' failed (exit code $EXIT_CODE). The log lines above say why."
+  echo "❌ '$MODE' failed (exit code $EXIT_CODE). The output above says why."
   exit 1
 fi
 [[ $MODE == cleanup ]] && rm -f $RUN_FILE

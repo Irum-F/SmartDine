@@ -119,8 +119,13 @@ export function dinner() {
 
   const menuRes = api('GET', `/t/${token}`, undefined, 'menu');
   if (!check(menuRes, { 'menu loaded': (r) => r.status === 200 })) return;
-  // Plain dishes only: no sizes to choose, so the test never trips over a required choice
-  const dishes = json(menuRes).menu.filter((i) => i.available && !(i.variants && i.variants.length));
+  // Dishes that need no choices (no sizes, no option groups), so "add to cart" never needs a pick
+  const needsChoice = (i) => ['variants', 'modifiers', 'modifierGroups', 'options'].some((k) => Array.isArray(i[k]) && i[k].length > 0);
+  const dishes = json(menuRes).menu.filter((i) => i.available && !needsChoice(i));
+  if (!dishes.length) {
+    console.error('Every dish on this menu needs a choice, so the test cannot add any');
+    return;
+  }
   const priceOf = {};
   dishes.forEach((d) => { priceOf[d.id] = d.priceMinor; });
   const firstLook = json(api('GET', `/t/${token}/table`, undefined, 'table')); // also gives this phone its device cookie
@@ -133,6 +138,7 @@ export function dinner() {
   let lastGameFetch = 0;
   let tableStale = false; // live events mark the table stale; it reloads at most twice a second, like the guest app
   // Logs an error and keeps this phone going, instead of the error silently ending its whole visit
+  let latest = firstLook; // the table's state as this phone last saw it
   const safe = (label, fn) => (...args) => {
     try {
       fn(...args);
@@ -158,7 +164,7 @@ export function dinner() {
 
   // Seats 1 and 2 both tap Send at the same moment
   function sendCart() {
-    const state = json(refreshTable());
+    const state = latest; // what this phone's screen shows, like the real Send button
     if (!state || !state.cart || !state.cart.length) return; // the other phone already sent it
     const lineIds = state.cart.map((l) => l.id);
     let expected = 0;
@@ -218,11 +224,11 @@ export function dinner() {
   function onEvent(socket, event, data) {
     if (event === 'order:update') {
       if (data && data.updatedAt) eventDelay.add(Date.now() - Date.parse(data.updatedAt));
-      tableStale = true;
+      if (data && data.status === 'cancelled') tableStale = true;
     } else if (event === 'table:update') {
-      tableStale = true;
+      if (data && data.snapshot) latest = data.snapshot;
+      else tableStale = true;
     } else if (event === 'game:started') {
-      tableStale = true;
       playGame(socket, String(data.gameId));
     } else if (event === 'game:answered' && gameId && Date.now() - lastGameFetch > 1000) {
       lastGameFetch = Date.now();
@@ -261,7 +267,7 @@ export function dinner() {
     socket.setInterval(safe('refresh', () => {
       if (!tableStale) return;
       tableStale = false;
-      refreshTable();
+      latest = json(refreshTable()) || latest;
     }), 500);
     socket.setTimeout(safe('join', join), at(randomIntBetween(1, 3)));
     socket.setTimeout(safe('add', addDishes), at(randomIntBetween(4, 8)));
