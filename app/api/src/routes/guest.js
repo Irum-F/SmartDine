@@ -44,15 +44,14 @@ function deviceId(req, res) {
 
 export const guestRouter = Router();
 
-// At most 20 orders per table every 10 minutes: stops flooding without bothering real guests
+// Limits each phone, not each IP address: a whole restaurant on one Wi-Fi network shares a single public IP
 const orderLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000,
-  limit: 20,
-  keyGenerator: (req) => req.params.qrToken,
+  windowMs: 60_000,
+  limit: 10, // orders per phone per minute
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: { error: 'Too many orders from this table. Please ask a member of staff.', code: 'RATE_LIMITED' },
-  skip: () => config.NODE_ENV === 'test',
+  keyGenerator: (req) => req.cookies?.[DEVICE_COOKIE] ?? req.ip,
+  message: { error: 'Too many orders from this phone. Please wait a minute.', code: 'RATE_LIMITED' },
 });
 
 async function loadTable(req, res, next) {

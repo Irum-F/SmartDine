@@ -26,11 +26,11 @@ const loginSchema = z.object({
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 10,                                  // per IP address
+  limit: 30, // per IP; a whole restaurant shares one Wi-Fi IP, and the account lockout stops guessing per account
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   message: { error: 'Too many attempts, please try again later' },
-  skip: () => config.NODE_ENV === 'test',     // tests check the account lockout instead
+  skip: () => config.NODE_ENV === 'test', // tests check the account lockout instead
 });
 
 staffRouter.post('/login', loginLimiter, async (req, res) => {

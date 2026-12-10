@@ -9,6 +9,7 @@ import { logger } from './logger.js';
 import { healthRouter } from './routes/health.js';
 import { adminRouter } from './routes/admin.js';
 import { config } from './config.js';
+import { statusRouter } from './routes/status.js';
 
 export function createApp() {
   const app = express();
@@ -30,6 +31,7 @@ export function createApp() {
   app.use('/api/t', guestRouter);
   app.use('/api/ops', opsRouter);
   app.use('/api/admin', adminRouter);
+  app.use('/api/status', statusRouter);
 
   app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 
