@@ -166,6 +166,7 @@ module "frontend" {
   health_check_path     = "/healthz"
   desired_count         = 2
   origin_secret         = random_password.origin_secret.result
+  autoscaling           = { min = 2, max = 4, cpu_target = 60 }
 
   environment = {
     NODE_ENV = "production"
@@ -197,6 +198,7 @@ module "api" {
   attach_task_policy    = true
   cpu                   = 512
   memory                = 1024 # room for resizing photos
+  autoscaling           = { min = 2, max = 4, cpu_target = 60 }
 
   environment = {
     NODE_ENV                   = "production"
@@ -267,8 +269,9 @@ data "aws_ssm_parameter" "notifier_image_tag" {
 }
 
 module "notify_queue" {
-  source = "../../modules/queue"
-  name   = "${var.project}-notifications"
+  source        = "../../modules/queue"
+  name          = "${var.project}-notifications"
+  alarm_actions = [data.aws_sns_topic.alerts.arn]
 }
 
 locals {

@@ -139,6 +139,9 @@ resource "aws_ecs_service" "this" {
   task_definition = aws_ecs_task_definition.this.arn
   desired_count   = var.desired_count
   launch_type     = "FARGATE"
+  lifecycle {
+    ignore_changes = [desired_count] # autoscaling owns the task count once the service exists
+  }
 
   network_configuration {
     subnets          = var.private_subnet_ids
