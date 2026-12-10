@@ -10,7 +10,7 @@ import { runDailyReports, sendTestReport } from './reports.js';
 
 mongoose.set('autoIndex', false); // the API owns its collections' indexes
 await mongoose.connect(config.MONGODB_URI, {
-  maxPoolSize: 5, // 4 API tasks × 20 stays well under Atlas free tier's 500-connection limit
+  maxPoolSize: 5, // the notifier needs only a few connections
   serverSelectionTimeoutMS: 5000,
 });
 await Report.createIndexes(); // the reports collection is the notifier's own
