@@ -13,6 +13,9 @@ const STAFF_COOKIE = 'sd_staff';
 const KITCHEN_ROLES = new Set(['owner', 'manager', 'kitchen']);
 const FLOOR_ROLES = new Set(['owner', 'manager', 'waiter']);
 
+let pub;
+export const getStatusRedis = () => pub; // used by /api/status to ping Redis
+
 const timeout = (ms) => new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms).unref());
 
 export async function initRealtime(httpServer) {
@@ -26,7 +29,6 @@ export async function initRealtime(httpServer) {
     },
   });
 
-  let pub;
   let sub;
   if (config.REDIS_URL) {
     pub = createClient({ url: config.REDIS_URL, socket: { reconnectStrategy: (n) => Math.min(n * 200, 5000) } });
