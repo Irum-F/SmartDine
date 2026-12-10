@@ -27,7 +27,10 @@ async function setup(db) {
   if (!SOURCE_SLUG || SOURCE_SLUG === SLUG) throw new Error('Set SOURCE_SLUG to your demo restaurant');
 
   const source = await db.collection('restaurants').findOne({ slug: SOURCE_SLUG });
-  if (!source) throw new Error(`No restaurant with slug "${SOURCE_SLUG}"`);
+  if (!source) {
+    const slugs = await db.collection('restaurants').distinct('slug');
+    throw new Error(`No restaurant with slug "${SOURCE_SLUG}". Slugs that exist: ${slugs.join(', ')}`);
+  }
   const template = await db.collection('tables').findOne({ restaurantId: source._id });
   if (!template) throw new Error('The source restaurant has no tables to copy');
 
@@ -68,8 +71,9 @@ if (!['setup', 'cleanup'].includes(mode)) {
   console.error('Usage: node src/tools/loadtest.js setup|cleanup');
   process.exit(2);
 }
-await mongoose.connect(MONGODB_URI, { maxPoolSize: 2 });
 try {
+  if (!MONGODB_URI) throw new Error('MONGODB_URI is not set in this task');
+  await mongoose.connect(MONGODB_URI, { maxPoolSize: 2, serverSelectionTimeoutMS: 15_000 });
   const db = mongoose.connection.db;
   if (mode === 'setup') await setup(db);
   else await cleanup(db);
@@ -77,5 +81,5 @@ try {
   log('Failed', { error: err.message });
   process.exitCode = 1;
 } finally {
-  await mongoose.disconnect();
+  await mongoose.disconnect().catch(() => {});
 }
