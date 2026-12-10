@@ -150,7 +150,7 @@ resource "aws_eip" "nat" {
   domain = "vpc"
   tags   = { Name = "${var.project}-nat-eip" }
   lifecycle {
-    prevent_destroy = true
+    prevent_destroy = false # # released between deploy days to save about ₹300 a month; Atlas allowlist needs the new IP after each re-create
   }
 }
 
