@@ -1,9 +1,9 @@
 name: Terraform Apply
 
 on:
-  push:
-    branches: [main]
-    paths: ["infra/envs/**", "infra/modules/**"]
+  # push:
+  #   branches: [main]
+  #   paths: ["infra/envs/**", "infra/modules/**"]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,60 @@
+# SmartDine on laptop: the same containers as AWS, with local MongoDB and Redis instead of Atlas and ElastiCache.
+# Open http://localhost:8080. Everything listens on 127.0.0.1 only, so nothing is reachable from Wi-Fi.
+name: smartdine
+
+services:
+  mongo:
+    image: mongo:8
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: [mongo-data:/data/db] # survives "docker compose down"; "down -v" deletes it
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: valkey/valkey:8-alpine # the same engine as ElastiCache in AWS
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./app/api
+    env_file: ./local/api.env
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/smartdine
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      mongo: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  notifier:
+    build: ./app/notifier
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/smartdine
+      AWS_REGION: ap-south-1
+      APP_URL: http://localhost:8080
+      # No REPORT_FROM and no queue: reports are printed in this container's logs, never emailed
+    depends_on:
+      mongo: { condition: service_healthy }
+    restart: unless-stopped
+
+  frontend:
+    build: ./app/frontend
+    depends_on: [api]
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2-alpine
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["./local/Caddyfile:/etc/caddy/Caddyfile:ro"]
+    depends_on: [api, frontend]
+    restart: unless-stopped
+
+volumes:
+  mongo-data:
