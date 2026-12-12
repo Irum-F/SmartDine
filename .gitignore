@@ -55,3 +55,6 @@ ops/
 # Load test: the run id makes up the test tables' QR tokens, and results are local
 .loadtest-run
 tools/loadtest/results/
+
+# Local development secrets
+local/api.env

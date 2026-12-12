@@ -102,6 +102,12 @@ jobs:
           # 1. Record the tag, so Terraform always deploys the latest image too
           aws ssm put-parameter --name "/smartdine/${SERVICE}/image-tag" --value "$IMAGE_TAG" --overwrite > /dev/null
 
+          CLUSTER=$(aws ecs list-clusters --query 'clusterArns[?contains(@, `smartdine`)] | [0]' --output text)
+          if [ -z "$CLUSTER" ] || [ "$CLUSTER" = "None" ]; then
+            echo "::notice::Prod is switched off to save money. Image tags are recorded; skipping the ECS deploy."
+            exit 0
+          fi
+
           # 2. No service yet: Terraform will create it with this tag
           STATUS=$(aws ecs describe-services --cluster "$CLUSTER" --services "$NAME" \
             --query 'services[0].status' --output text 2>/dev/null || echo NONE)

@@ -1,0 +1,13 @@
+# The same routing as the load balancer in AWS:
+# /api and /socket.io go to the API (WebSockets included), everything else to the frontend
+:8080 {
+	handle /api/* {
+		reverse_proxy api:4000
+	}
+	handle /socket.io/* {
+		reverse_proxy api:4000
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
