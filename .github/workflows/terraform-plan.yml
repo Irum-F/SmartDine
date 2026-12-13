@@ -19,18 +19,19 @@ defaults:
 
 jobs:
   plan:
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: ${{ vars.TF_VERSION }}
 
       - name: Format check
         run: terraform fmt -check -recursive ../..
 
-      - uses: terraform-linters/setup-tflint@v4
+      - uses: terraform-linters/setup-tflint@90f302c255ef959cbfb4bd10581afecdb7ece3e6 # v4
 
       - name: TFLint
         working-directory: infra
@@ -39,15 +40,15 @@ jobs:
           tflint --recursive
 
       - name: Checkov security scan
-        uses: bridgecrewio/checkov-action@v12
+        uses: bridgecrewio/checkov-action@172e92467db810283fc976574dcdd08a704bc432 # v12
         with:
           directory: infra
           framework: terraform
           soft_fail: true   # report findings without failing
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN || vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Init
@@ -57,7 +58,7 @@ jobs:
         run: terraform validate
 
       - name: Plan
-        run: terraform plan -no-color -out=tfplan | tee plan.txt
+        run: terraform plan -input=false -lock=${{ github.event_name != 'pull_request' }} -out=tfplan
 
       - name: Add plan to job summary
         run: |

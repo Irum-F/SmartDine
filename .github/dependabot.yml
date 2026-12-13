@@ -1,0 +1,29 @@
+# Weekly, reviewed dependency updates. Minor and patch updates are grouped so there's one PR per area.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Kolkata }
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directories: ["/app/api", "/app/frontend", "/app/notifier"]
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Kolkata }
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: docker
+    directories: ["/app/api", "/app/frontend", "/app/notifier"]
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Kolkata }
+    ignore:
+      # Moving to a new Node major is a deliberate upgrade, not a weekly bump
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: terraform
+    directories: ["/infra/bootstrap", "/infra/envs/prod"]
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Kolkata }
