@@ -6,9 +6,18 @@ data "aws_route53_zone" "main" {
 
 data "aws_caller_identity" "current" {}
 
-# Static NAT IP from bootstrap (it's on MongoDB Atlas's allowlist)
-data "aws_eip" "nat" {
-  tags = { Name = "${var.project}-nat-eip" }
+# Created with the stack and released by destroy, so an unused IP never costs money.
+# It's a new address each time: add it to the Atlas IP access list on deploy day (output nat_public_ip).
+resource "aws_eip" "nat" {
+  domain = "vpc"
+
+  tags = {
+    Name = "smartdine-nat"
+  }
+}
+
+output "nat_public_ip" {
+  value = aws_eip.nat.public_ip
 }
 
 data "aws_ecr_repository" "api" {
@@ -60,7 +69,7 @@ module "vpc" {
   name                  = var.project
   cidr                  = "10.20.0.0/16"
   az_count              = 2
-  nat_eip_allocation_id = data.aws_eip.nat.id
+  nat_eip_allocation_id = aws_eip.nat.id
   region                = var.region
 }
 

@@ -145,15 +145,6 @@ output "state_bucket" { value = aws_s3_bucket.state.bucket }
 output "github_role_arn" { value = aws_iam_role.github_actions.arn }
 output "ecr_repositories" { value = { for k, r in aws_ecr_repository.app : k => r.repository_url } }
 
-# Static NAT IP, kept across destroys so MongoDB Atlas can allow it
-resource "aws_eip" "nat" {
-  domain = "vpc"
-  tags   = { Name = "${var.project}-nat-eip" }
-  lifecycle {
-    prevent_destroy = false # # released between deploy days to save about ₹300 a month; Atlas allowlist needs the new IP after each re-create
-  }
-}
-
 # The secret's container only; its value is set by hand, never in Terraform
 resource "aws_secretsmanager_secret" "mongodb_uri" {
   name        = "${var.project}/mongodb-uri"
@@ -176,7 +167,6 @@ resource "aws_ssm_parameter" "image_tag" {
   }
 }
 
-output "nat_public_ip" { value = aws_eip.nat.public_ip }
 output "mongodb_secret_arn" { value = aws_secretsmanager_secret.mongodb_uri.arn }
 
 resource "aws_secretsmanager_secret" "jwt" {

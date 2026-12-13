@@ -21,13 +21,13 @@ jobs:
     runs-on: ubuntu-24.04
     environment: production   # pauses for approval
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: ${{ vars.TF_VERSION }}
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -36,7 +36,7 @@ jobs:
         run: terraform init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
 
       - name: Plan
-        run: terraform plan -out=tfplan
+        run: terraform plan -input=false -lock=${{ github.event_name != 'pull_request' }} -out=tfplan
 
       - name: Apply
         run: terraform apply -auto-approve tfplan
