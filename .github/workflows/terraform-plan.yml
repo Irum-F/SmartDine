@@ -58,7 +58,7 @@ jobs:
         run: terraform validate
 
       - name: Plan
-        run: terraform plan -input=false -lock=${{ github.event_name != 'pull_request' }} -out=tfplan
+        run: terraform plan -no-color -input=false -lock=${{ github.event_name != 'pull_request' }} -out=tfplan | tee plan.txt
 
       - name: Add plan to job summary
         run: |
