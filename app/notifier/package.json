@@ -8,9 +8,9 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@aws-sdk/client-sesv2": "^3.1183.0",
-    "@aws-sdk/client-sqs": "^3.1183.0",
-    "mongoose": "^9.13.1",
+    "@aws-sdk/client-sesv2": "^3.1188.0",
+    "@aws-sdk/client-sqs": "^3.1188.0",
+    "mongoose": "^9.13.4",
     "pino": "^10.4.0",
     "zod": "^4.6.7"
   },
