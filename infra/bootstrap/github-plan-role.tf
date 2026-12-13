@@ -25,7 +25,8 @@ data "aws_iam_policy_document" "gha_plan_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:Irum-F/SmartDine:pull_request"]
+      # GitHub includes the owner's and repo's permanent IDs, so a re-created repo with the same name can't use this role
+      values = ["repo:Irum-F@297141229/SmartDine@1440567584:pull_request"]
     }
   }
 }
