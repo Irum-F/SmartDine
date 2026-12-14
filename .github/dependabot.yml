@@ -15,6 +15,10 @@ updates:
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # Major versions can break the app: upgrade those on purpose, not from a weekly PR
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directories: ["/app/api", "/app/frontend", "/app/notifier"]
@@ -27,3 +31,7 @@ updates:
   - package-ecosystem: terraform
     directories: ["/infra/bootstrap", "/infra/envs/prod"]
     schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Kolkata }
+    ignore:
+      # A new AWS provider major (5 → 6) renames and removes resources: a deliberate upgrade, not a weekly PR
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
