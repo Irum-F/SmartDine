@@ -93,6 +93,7 @@ jobs:
           SERVICE: ${{ matrix.service }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
+          # shellcheck disable=SC2016  # backticks are JMESPath literals in --query, not shell expansions
           set -euo pipefail
           NAME="smartdine-${SERVICE}"
           CLUSTER=$(aws ecs list-clusters --query "clusterArns[?contains(@, 'smartdine')] | [0]" --output text)
