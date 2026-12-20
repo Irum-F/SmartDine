@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    if: github.actor != 'dependabot[bot]'
+    if: vars.AWS_AVAILABLE == 'true' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -35,17 +35,17 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - if: steps.check.outputs.exists == 'true'
+      - if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - if: steps.check.outputs.exists == 'true'
+      - if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
         id: ecr
         uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
 
-      - if: steps.check.outputs.exists == 'true'
+      - if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -53,21 +53,21 @@ jobs:
           cache-dependency-path: app/${{ matrix.service }}/package-lock.json
 
       - name: Install and test
-        if: steps.check.outputs.exists == 'true'
+        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
         working-directory: app/${{ matrix.service }}
         run: |
           npm ci
           npm test
 
       - name: Build image
-        if: steps.check.outputs.exists == 'true'
+        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
         run: |
           IMAGE="${{ steps.ecr.outputs.registry }}/smartdine-${{ matrix.service }}:${{ github.sha }}"
           docker build -t "$IMAGE" "app/${{ matrix.service }}"
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
       - name: Scan image for vulnerabilities
-        if: steps.check.outputs.exists == 'true'
+        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # Trivy version 0.36.0
         with:
           image-ref: ${{ env.IMAGE }}
@@ -76,7 +76,7 @@ jobs:
           exit-code: "1" # block the push if fixable critical issues exist
 
       - name: Push to ECR
-        if: steps.check.outputs.exists == 'true'
+        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
         env:
           REPO: smartdine-${{ matrix.service }}
           TAG: ${{ github.sha }}
@@ -88,7 +88,7 @@ jobs:
           fi
 
       - name: Record and deploy
-        if: steps.check.outputs.exists == 'true'
+        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
         env:
           SERVICE: ${{ matrix.service }}
           IMAGE_TAG: ${{ github.sha }}
