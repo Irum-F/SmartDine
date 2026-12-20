@@ -19,8 +19,7 @@ defaults:
 
 jobs:
   plan:
-    if: github.actor != 'dependabot[bot]'
-    runs-on: ubuntu-24.04
+    if: vars.AWS_AVAILABLE == 'true' && github.actor != 'dependabot[bot]'    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
