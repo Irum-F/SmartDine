@@ -15,15 +15,17 @@ permissions:
 
 jobs:
   build:
-    if: vars.AWS_AVAILABLE == 'true' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         service: [frontend, api, notifier]
+    # PRs get their own group and cancel older runs of the same PR; deploys to main queue one at a time per service
     concurrency:
-      group: deploy-${{ matrix.service }}
-      cancel-in-progress: false
+      group: ${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.ref, matrix.service) || format('deploy-{0}', matrix.service) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      LOCAL_IMAGE: smartdine-${{ matrix.service }}:${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -36,17 +38,9 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+      # ---------- Runs on every PR and every push: no AWS needed ----------
 
-      - if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
-        id: ecr
-        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
-
-      - if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
+      - if: steps.check.outputs.exists == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -54,42 +48,54 @@ jobs:
           cache-dependency-path: app/${{ matrix.service }}/package-lock.json
 
       - name: Install and test
-        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
+        if: steps.check.outputs.exists == 'true'
         working-directory: app/${{ matrix.service }}
         run: |
           npm ci
           npm test
 
       - name: Build image
-        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
-        run: |
-          IMAGE="${{ steps.ecr.outputs.registry }}/smartdine-${{ matrix.service }}:${{ github.sha }}"
-          docker build -t "$IMAGE" "app/${{ matrix.service }}"
-          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+        if: steps.check.outputs.exists == 'true'
+        run: docker build -t "$LOCAL_IMAGE" "app/${{ matrix.service }}"
 
       - name: Scan image for vulnerabilities
-        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
+        if: steps.check.outputs.exists == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # Trivy version 0.36.0
         with:
-          image-ref: ${{ env.IMAGE }}
+          image-ref: ${{ env.LOCAL_IMAGE }}
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-          exit-code: "1" # block the push if fixable critical issues exist
+          exit-code: "1" # fail the build if fixable critical or high issues exist
+
+      # ---------- Only on main, and only while AWS is available ----------
+      # The deploy role trusts main only, so pull requests never sign in to AWS.
+
+      - if: steps.check.outputs.exists == 'true' && vars.AWS_AVAILABLE == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - if: steps.check.outputs.exists == 'true' && vars.AWS_AVAILABLE == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
 
       - name: Push to ECR
-        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
+        if: steps.check.outputs.exists == 'true' && vars.AWS_AVAILABLE == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           REPO: smartdine-${{ matrix.service }}
           TAG: ${{ github.sha }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
           if aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
             echo "Image $TAG is already in ECR (re-run of the same commit), skipping push"
           else
-            docker push "$IMAGE"
+            docker tag "$LOCAL_IMAGE" "$REGISTRY/$REPO:$TAG"
+            docker push "$REGISTRY/$REPO:$TAG"
           fi
 
       - name: Record and deploy
-        if: vars.AWS_AVAILABLE == 'true' && steps.check.outputs.exists == 'true'
+        if: steps.check.outputs.exists == 'true' && vars.AWS_AVAILABLE == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           SERVICE: ${{ matrix.service }}
           IMAGE_TAG: ${{ github.sha }}
@@ -97,7 +103,6 @@ jobs:
           # shellcheck disable=SC2016  # backticks are JMESPath literals in --query, not shell expansions
           set -euo pipefail
           NAME="smartdine-${SERVICE}"
-          CLUSTER=$(aws ecs list-clusters --query "clusterArns[?contains(@, 'smartdine')] | [0]" --output text)
           REPO_URI=$(aws ecr describe-repositories --repository-names "$NAME" \
             --query 'repositories[0].repositoryUri' --output text)
           IMAGE="${REPO_URI}:${IMAGE_TAG}"
