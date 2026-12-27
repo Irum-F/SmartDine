@@ -7,7 +7,7 @@
 *.tfstate.backup
 
 # Saved plans
-*.tfplan
+\*.tfplan
 tfplan
 
 # Variable files usually hold environment-specific or secret values
@@ -58,3 +58,4 @@ tools/loadtest/results/
 
 # Local development secrets
 local/api.env
+*.tfplan
