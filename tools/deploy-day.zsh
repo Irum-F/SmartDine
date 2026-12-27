@@ -111,16 +111,23 @@ cmd_preflight() {
   local budgets=$(aws budgets describe-budgets --account-id $acct --query 'length(Budgets)' --output text 2>/dev/null || print 0)
   [[ $budgets != 0 && $budgets != None ]] && ok "A budget alert exists" || { warn "No AWS budget found: create a \$3 cost budget with email alerts first"; problems=$((problems+1)); }
 
-  [[ $(gh variable get AWS_AVAILABLE 2>/dev/null) == true ]] && ok "AWS_AVAILABLE is true" \
-    || { bad "AWS_AVAILABLE isn't true: gh variable set AWS_AVAILABLE --body true, then re-run App Build on main"; problems=$((problems+1)); }
+  # Read through the API so it works with any version of the GitHub CLI
+  local switch=$(cd $REPO_ROOT && gh api 'repos/{owner}/{repo}/actions/variables/AWS_AVAILABLE' --jq .value 2>/dev/null || true)
+  [[ $switch == true ]] && ok "AWS_AVAILABLE is true" \
+    || { bad "AWS_AVAILABLE is '${switch:-not set}': run gh variable set AWS_AVAILABLE --body true, then re-run App Build on main"; problems=$((problems+1)); }
 
-  local main=$(git -C $REPO_ROOT ls-remote origin refs/heads/main | cut -f1)
-  local build=$(gh run list --workflow app-build.yml --branch main --limit 1 --json conclusion,headSha --jq '.[0] | "\(.conclusion) \(.headSha)"')
-  if [[ $build == "success $main" ]]; then
-    ok "The latest App Build on main (${main[1,7]}) succeeded"
-  else
-    bad "The latest App Build on main isn't a success for the newest commit ($build). Re-run App Build on main and wait for it"
+  # App Build only runs for commits that change the apps, so compare app code, not just the newest commit
+  git -C $REPO_ROOT fetch -q origin main
+  local result=$(cd $REPO_ROOT && gh run list --workflow app-build.yml --branch main --limit 1 --json conclusion --jq '.[0].conclusion')
+  local built=$(cd $REPO_ROOT && gh run list --workflow app-build.yml --branch main --limit 1 --json headSha --jq '.[0].headSha')
+  if [[ $result != success ]]; then
+    bad "The latest App Build on main is '$result'. Re-run it and wait for it to go green"
     problems=$((problems+1))
+  elif ! git -C $REPO_ROOT diff --quiet $built origin/main -- app; then
+    bad "Some app code changed on main after the last App Build (${built[1,7]}). Re-run App Build on the newest main commit"
+    problems=$((problems+1))
+  else
+    ok "The latest App Build on main (${built[1,7]}) succeeded, and no app code has changed since"
   fi
 
   print -- "Image tags prod will start with (from SSM):"
