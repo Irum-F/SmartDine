@@ -71,7 +71,7 @@ jobs:
       # The deploy role trusts main only, so pull requests never sign in to AWS.
 
       - if: steps.check.outputs.exists == 'true' && vars.AWS_AVAILABLE == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
